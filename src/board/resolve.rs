@@ -36,6 +36,8 @@ pub struct ResolvedTarget {
     pub source: ResolutionSource,
     /// Set when `board` differs from what the user wrote (default qualifiers were added).
     pub normalized_from: Option<String>,
+    /// Directory of the board's board.yml; only known once resolved from a tree.
+    pub board_dir: Option<std::path::PathBuf>,
 }
 
 /// Resolve a board without a Zephyr checkout, from its SoC qualifier, the vendors' known
@@ -152,6 +154,7 @@ pub(super) fn build(
         blob_modules: vendor.blob_modules.iter().map(|m| m.to_string()).collect(),
         source,
         normalized_from,
+        board_dir: None,
     })
 }
 

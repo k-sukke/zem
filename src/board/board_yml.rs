@@ -93,10 +93,39 @@ struct Named {
     name: String,
 }
 
-pub fn find_board(zephyr_base: &Path, name: &str) -> Option<BoardEntry> {
+/// Every board root to search, in Zephyr's order: the project's roots, then `zephyr_base`.
+/// A root is a directory holding `boards/` (what `BOARD_ROOT` takes).
+fn search_roots(board_roots: &[PathBuf], zephyr_base: &Path) -> Vec<PathBuf> {
+    board_roots
+        .iter()
+        .cloned()
+        .chain(std::iter::once(zephyr_base.to_path_buf()))
+        .collect()
+}
+
+/// Whether `root/boards` defines a board, which makes `root` a board root.
+pub fn defines_boards(root: &Path) -> bool {
+    !files_named(&root.join("boards"), "board.yml").is_empty()
+}
+
+/// A root listed by the user must hold `boards/`, as Zephyr expects of a `BOARD_ROOT`.
+pub fn check_board_root(root: &Path) -> Result<(), BoardError> {
+    if root.join("boards").is_dir() {
+        Ok(())
+    } else {
+        Err(BoardError::NoBoardsDir {
+            root: root.display().to_string(),
+        })
+    }
+}
+
+/// The board named `name` under `<root>/boards` of any root. Zephyr refuses a board that
+/// more than one board.yml defines, so this does too.
+pub fn find_board(roots: &[PathBuf], name: &str) -> Result<Option<BoardEntry>, BoardError> {
     let needle = format!("name: {name}");
-    files_named(&zephyr_base.join("boards"), "board.yml")
-        .into_iter()
+    let mut found = roots
+        .iter()
+        .flat_map(|root| files_named(&root.join("boards"), "board.yml"))
         .filter_map(|path| fs::read_to_string(&path).ok().map(|text| (path, text)))
         .filter(|(_, text)| {
             text.lines()
@@ -116,7 +145,18 @@ pub fn find_board(zephyr_base: &Path, name: &str) -> Option<BoardEntry> {
             )
         })
         .flatten()
-        .find(|b| b.name == name)
+        .filter(|b| b.name == name);
+    let Some(first) = found.next() else {
+        return Ok(None);
+    };
+    if let Some(second) = found.next() {
+        return Err(BoardError::DefinedTwice {
+            board: name.to_string(),
+            first: first.dir.display().to_string(),
+            second: second.dir.display().to_string(),
+        });
+    }
+    Ok(Some(first))
 }
 
 /// Twister metadata next to a board.yml (`<board_target>.yaml`).
@@ -238,12 +278,14 @@ fn default_cluster<'a>(clusters: &'a [String], profile_default: Option<&str>) ->
 /// The SoC must belong to a vendor profile, which supplies the toolchain and HAL modules.
 pub fn resolve(
     zephyr_base: &Path,
+    board_roots: &[PathBuf],
     input: &str,
     arch_override: Option<Arch>,
     zephyr_version: &str,
 ) -> Result<ResolvedTarget, BoardError> {
     let id = BoardId::parse(input)?;
-    let board = find_board(zephyr_base, &id.name).ok_or_else(|| BoardError::NotInZephyr {
+    let roots = search_roots(board_roots, zephyr_base);
+    let board = find_board(&roots, &id.name)?.ok_or_else(|| BoardError::NotInZephyr {
         board: id.name.clone(),
         version: zephyr_version.to_string(),
     })?;
@@ -330,7 +372,7 @@ pub fn resolve(
             });
         }
     };
-    build(
+    let mut resolved = build(
         input,
         &target,
         vendor,
@@ -338,7 +380,9 @@ pub fn resolve(
         arch,
         info.and_then(|i| i.toolchain),
         ResolutionSource::BoardYml,
-    )
+    )?;
+    resolved.board_dir = Some(board.dir);
+    Ok(resolved)
 }
 
 #[cfg(test)]
@@ -346,13 +390,17 @@ mod tests {
     use super::*;
     use crate::board::fixtures;
 
+    fn board_in(base: &Path, name: &str) -> Option<BoardEntry> {
+        find_board(&[base.to_path_buf()], name).unwrap()
+    }
+
     fn check(base: &Path, board: &str) -> Result<ResolvedTarget, BoardError> {
-        resolve(base, board, None, "v4.2.0")
+        resolve(base, &[], board, None, "v4.2.0")
     }
 
     /// All `west build -b` targets of `board` on its first SoC, as the tree describes them.
     fn targets(base: &Path, board: &str) -> Vec<String> {
-        let entry = find_board(base, board).unwrap();
+        let entry = board_in(base, board).unwrap();
         let clusters = soc_cpuclusters(base, &entry.socs[0].name);
         valid_targets(&entry, &entry.socs[0], &clusters)
     }
@@ -409,7 +457,7 @@ mod tests {
         // soc.yml one level deeper (soc/st/stm32/), and a board name that does not name its SoC.
         assert_eq!(targets(base, "nucleo_f401re"), ["nucleo_f401re"]);
         assert_eq!(
-            find_board(base, "nucleo_f401re").unwrap().socs[0].name,
+            board_in(base, "nucleo_f401re").unwrap().socs[0].name,
             "stm32f401xe"
         );
         assert_eq!(targets(base, "rpi_pico"), ["rpi_pico", "rpi_pico/rp2040/w"]);
@@ -440,8 +488,8 @@ mod tests {
     fn reads_multi_board_files() {
         let tree = fixtures::zephyr_tree();
         let base = tree.path();
-        assert!(find_board(base, "some_other_board").is_some());
-        assert!(find_board(base, "missing_board").is_none());
+        assert!(board_in(base, "some_other_board").is_some());
+        assert!(board_in(base, "missing_board").is_none());
     }
 
     #[test]
@@ -490,7 +538,13 @@ mod tests {
     fn checks_the_arch_override() {
         let tree = fixtures::zephyr_tree();
         assert!(matches!(
-            resolve(tree.path(), "m5stack_atoms3", Some(Arch::Riscv), "v4.2.0"),
+            resolve(
+                tree.path(),
+                &[],
+                "m5stack_atoms3",
+                Some(Arch::Riscv),
+                "v4.2.0"
+            ),
             Err(BoardError::ArchMismatch { .. })
         ));
     }
@@ -553,6 +607,7 @@ mod tests {
         ));
         let t = resolve(
             tree.path(),
+            &[],
             "esp32c5_devkitc/esp32c5/lpcore",
             Some(Arch::Riscv),
             "v4.2.0",
@@ -565,7 +620,7 @@ mod tests {
     fn reads_twister_arch_with_or_without_the_soc() {
         let tree = fixtures::zephyr_tree();
         let arch = |board: &str, soc: &str, target: &str| {
-            twister_arch(&find_board(tree.path(), board).unwrap(), soc, target)
+            twister_arch(&board_in(tree.path(), board).unwrap(), soc, target)
         };
         assert_eq!(
             arch("esp32c3_devkitm", "esp32c3", "esp32c3_devkitm"),
@@ -619,5 +674,99 @@ mod tests {
             check(base, "dual_soc_board/esp32c3").unwrap().soc.as_str(),
             "esp32c3"
         );
+    }
+
+    fn write(root: &Path, files: &[(&str, &str)]) {
+        for (path, text) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+    }
+
+    /// A product board on a Zephyr SoC, defined next to the application.
+    const CUSTOM_BOARD: &[(&str, &str)] = &[
+        (
+            "boards/acme/acme_sensor/board.yml",
+            "board:\n  name: acme_sensor\n  vendor: acme\n  socs:\n  - name: esp32c3\n",
+        ),
+        (
+            "boards/acme/acme_sensor/acme_sensor.yaml",
+            "identifier: acme_sensor\nname: ACME Sensor\ntype: mcu\narch: riscv\n",
+        ),
+    ];
+
+    #[test]
+    fn resolves_boards_from_the_project() {
+        let tree = fixtures::zephyr_tree();
+        let project = tempfile::tempdir().unwrap();
+        write(project.path(), CUSTOM_BOARD);
+        assert!(defines_boards(project.path()));
+        let roots = [project.path().to_path_buf()];
+
+        let t = resolve(tree.path(), &roots, "acme_sensor", None, "v4.2.0").unwrap();
+        assert_eq!(t.board, "acme_sensor");
+        assert_eq!(t.soc.as_str(), "esp32c3");
+        assert_eq!(t.arch, Arch::Riscv);
+        assert_eq!(t.hal_modules, ["hal_espressif"]);
+        assert_eq!(
+            t.board_dir.as_deref(),
+            Some(project.path().join("boards/acme/acme_sensor").as_path())
+        );
+        // Zephyr boards still resolve, from Zephyr.
+        let t = resolve(tree.path(), &roots, "esp32c3_devkitm", None, "v4.2.0").unwrap();
+        assert!(t.board_dir.unwrap().starts_with(tree.path()));
+        // Without the project root the custom board is unknown.
+        assert!(matches!(
+            check(tree.path(), "acme_sensor"),
+            Err(BoardError::NotInZephyr { .. })
+        ));
+    }
+
+    #[test]
+    fn project_is_a_board_root_only_with_a_board() {
+        let project = tempfile::tempdir().unwrap();
+        // Overlays alone (boards/<board>.overlay) do not make a board root.
+        write(
+            project.path(),
+            &[("boards/xiao_esp32c3.overlay", "/ {};\n")],
+        );
+        assert!(!defines_boards(project.path()));
+    }
+
+    #[test]
+    fn reads_extra_board_roots() {
+        let tree = fixtures::zephyr_tree();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let shared = elsewhere.path().join("shared");
+        write(&shared, CUSTOM_BOARD);
+        assert!(check_board_root(&shared).is_ok());
+        let roots = [shared.clone()];
+        assert!(resolve(tree.path(), &roots, "acme_sensor", None, "v4.2.0").is_ok());
+
+        // A board directory instead of its root is a mistake Zephyr only warns about.
+        let wrong = shared.join("boards/acme");
+        assert!(matches!(
+            check_board_root(&wrong),
+            Err(BoardError::NoBoardsDir { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_boards_defined_twice() {
+        let tree = fixtures::zephyr_tree();
+        let project = tempfile::tempdir().unwrap();
+        write(
+            project.path(),
+            &[(
+                "boards/espressif/esp32c3_devkitm/board.yml",
+                "board:\n  name: esp32c3_devkitm\n  socs:\n  - name: esp32c3\n",
+            )],
+        );
+        let roots = [project.path().to_path_buf()];
+        assert!(matches!(
+            resolve(tree.path(), &roots, "esp32c3_devkitm", None, "v4.2.0"),
+            Err(BoardError::DefinedTwice { .. })
+        ));
     }
 }

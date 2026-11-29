@@ -151,14 +151,21 @@ CodeRabbit がレビューしないため、#8 から順にセルフレビュー
 
 ## 7. 次の作業
 
-1. v0.3.0 をリリースする（`cargo release minor`）。
-2. **課題 1: 自作ボードの対応**（§8.1）。
+1. ~~v0.3.0 をリリースする~~（済み。Windows・Linux の実機確認も済み）。
+2. ~~**課題 1: 自作ボードの対応**（§8.1）~~ — `feat/custom-boards` で対応。プロジェクトの `boards/` と `[target].board_roots` を探す。
+   モジュールの `board_root`・独自 SoC（`SOC_ROOT`）・ボード拡張（`extend:`）は未対応のまま（README の Known limitations）。
 3. **課題 2: 他社 MCU の書き込み・モニターを含むツールチェーン**（§8.2）。2 社目は RP2040 が最有力。
 4. S4b: SDK のバージョンごとの配置（`SdkLayout`）。Zephyr v4.2 は SDK 0.17.2 なので、対応する Zephyr を上げるときに SDK 1.x の実物で確認してから。
 
 ## 8. 残る課題
 
 ### 8.1 自作ボード（製品の基板）の対応
+
+> **対応状況（`feat/custom-boards`）**: Zephyr はアプリのディレクトリを `BOARD_ROOT` に自動では入れない（`boards.cmake` は `ZEPHYR_BASE` だけを足す）ため、
+> zem が探索と受け渡しの両方を受け持つ。`zem sync` は「プロジェクト（`boards/` にボード定義があるとき）→ `[target].board_roots` → Zephyr」の順に探し、
+> 同じ名前が 2 か所にあれば Zephyr と同じくエラーにする。見つけたルートは `state.json` の `target.board_roots` に（プロジェクトを動かしても使えるよう zem.toml からの相対パスで）残し、west の設定の `-DBOARD_ROOT` で渡す。
+> XIAO ESP32C3 を複製した `acme_c3` で、sync → build → flash → `Hello World! acme_c3/esp32c3` まで実機で確認した。
+> モジュールの `board_root` は、zem が今は Zephyr の west.yml にあるモジュールしか扱わず、ボードを持つものがほぼないため後回しにした。
 
 **何が困るか**: Zephyr では、アプリの隣（`boards/<vendor>/<board>/board.yml` と devicetree など）やモジュールの `board_root` に
 独自のボードを定義でき、`west build` はそれを見つける。一方 `zem sync` は Board ステップで `zephyr/boards` しか探さないため、

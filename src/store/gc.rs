@@ -477,6 +477,7 @@ mod tests {
                 arch: Arch::Riscv,
                 toolchains: vec![toolchain.into()],
                 source: ResolutionSource::BoardYml,
+                board_roots: Vec::new(),
             },
             workspace: store("ws-a"),
             zephyr_base: PathBuf::new(),

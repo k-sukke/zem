@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use console::style;
@@ -247,8 +247,19 @@ fn run_steps(
     steps.begin("Board");
     // Resolve what zem.toml says, not the statically expanded name, so a wrong static guess
     // cannot override the tree.
+    let board_roots = cfg
+        .target
+        .all_board_roots(board_yml::defines_boards(&loaded.root));
+    let root_paths: Vec<PathBuf> = board_roots
+        .iter()
+        .map(|r| r.to_path(&loaded.root))
+        .collect();
+    for root in &root_paths {
+        board_yml::check_board_root(root)?;
+    }
     let target = board_yml::resolve(
         &ws.zephyr_base,
+        &root_paths,
         &plan.board,
         cfg.target.arch,
         &cfg.zephyr.version,
@@ -265,6 +276,14 @@ fn run_steps(
     }
     let modules = project_modules(cfg, Some(&target));
     let mut board_detail = format!("{} ({} / {})", target.board, target.soc, target.arch);
+    if let Some(dir) = target
+        .board_dir
+        .as_deref()
+        .filter(|d| !d.starts_with(&ws.zephyr_base))
+    {
+        let shown = dir.strip_prefix(&loaded.root).unwrap_or(dir);
+        board_detail.push_str(&format!(", custom board in {}", shown.display()));
+    }
     if !modules.is_subset(&plan.modules) {
         ws = workspace.ensure(&modules, false)?;
         if !ws.added.is_empty() {
@@ -379,6 +398,7 @@ fn run_steps(
             arch: target.arch,
             toolchains: target.toolchains.clone(),
             source: target.source,
+            board_roots: board_roots.clone(),
         },
         workspace: StoreRef {
             key: ws_key.clone(),

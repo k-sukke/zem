@@ -2,6 +2,14 @@
 
 Releases before 0.3.0 are listed on the [GitHub releases page](https://github.com/k-sukke/zem/releases).
 
+## Unreleased
+
+### Added
+
+- **Custom boards.** A board defined in the project's `boards/<vendor>/<board>/` is found by `zem sync`, and
+  `zem west build` passes the project directory to Zephyr as `BOARD_ROOT`. `[target].board_roots` adds board
+  roots elsewhere (for boards shared by several products). A board defined in two roots is an error, as in Zephyr.
+
 ## 0.3.0
 
 This release reworks how zem finds boards, as groundwork for supporting MCUs from more vendors. ESP32 projects

@@ -225,6 +225,7 @@ mod tests {
             target: Target {
                 board: "esp32c3_devkitm".into(),
                 arch: None,
+                board_roots: Vec::new(),
             },
             modules: Default::default(),
             blobs: Default::default(),

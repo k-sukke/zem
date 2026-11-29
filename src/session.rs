@@ -94,6 +94,13 @@ impl Session {
             modules: self.state.modules.keys().map(String::as_str).collect(),
             build_dir: &self.build_dir(),
             user_cache_dir: &self.home.zephyr_cache_dir(),
+            board_roots: &self
+                .state
+                .target
+                .board_roots
+                .iter()
+                .map(|r| r.to_path(self.project.root()))
+                .collect::<Vec<_>>(),
             cmake_args: &self.config().build.cmake_args,
         });
         let path = self.west_config_path();

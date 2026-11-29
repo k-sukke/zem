@@ -2,7 +2,7 @@
 //! workspace's `.west/config`, so plain `west build` / `west flash` pick up this project's board,
 //! modules and build directory.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::manifest::MANIFEST_DIR;
 use crate::platform;
@@ -14,6 +14,8 @@ pub struct WestConfigInputs<'a> {
     pub modules: Vec<&'a str>,
     pub build_dir: &'a Path,
     pub user_cache_dir: &'a Path,
+    /// Passed as `BOARD_ROOT`; Zephyr does not search the application directory on its own.
+    pub board_roots: &'a [PathBuf],
     pub cmake_args: &'a [String],
 }
 
@@ -30,6 +32,14 @@ pub fn render(c: &WestConfigInputs<'_>) -> String {
         ),
         "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF".to_string(),
     ];
+    if !c.board_roots.is_empty() {
+        let roots: Vec<String> = c
+            .board_roots
+            .iter()
+            .map(|r| platform::to_cmake_path(r))
+            .collect();
+        cmake_args.push(format!("-DBOARD_ROOT={}", roots.join(";")));
+    }
     cmake_args.extend(c.cmake_args.iter().cloned());
     let cmake_args: Vec<String> = cmake_args.iter().map(|a| shell_quote(a)).collect();
 
@@ -104,6 +114,7 @@ mod tests {
             modules: vec!["hal_espressif", "mbedtls"],
             build_dir: Path::new("/p/100%/{x}/build"),
             user_cache_dir: Path::new("/zh/cache/zephyr"),
+            board_roots: &[],
             cmake_args: &cmake,
         });
         assert!(text.contains("project-filter = -.*,+zephyr,+hal_espressif,+mbedtls\n"));
@@ -135,6 +146,23 @@ mod tests {
     }
 
     #[test]
+    fn passes_board_roots() {
+        let roots = [PathBuf::from("/p/app"), PathBuf::from("/p/shared boards")];
+        let text = render(&WestConfigInputs {
+            board: "acme_sensor",
+            modules: vec![],
+            build_dir: Path::new("/p/app/build"),
+            user_cache_dir: Path::new("/zh/cache"),
+            board_roots: &roots,
+            cmake_args: &[],
+        });
+        assert!(
+            text.contains(" '-DBOARD_ROOT=/p/app;/p/shared boards'\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn percent_survives_wests_reads() {
         let cmake = ["-DX=50%".to_string()];
         let text = render(&WestConfigInputs {
@@ -142,6 +170,7 @@ mod tests {
             modules: vec!["hal_espressif"],
             build_dir: Path::new("/p/100%/build"),
             user_cache_dir: Path::new("/zh/%cache"),
+            board_roots: &[],
             cmake_args: &cmake,
         });
         let legacy = |key| interpolate(&interpolate(value(&text, key)).unwrap()).unwrap();
