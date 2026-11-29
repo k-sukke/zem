@@ -295,6 +295,50 @@ fn shell_quote(s: &str) -> String {
     }
 }
 
+/// Copies of shared checkouts in the workspace at `workspace` whose tracked files were
+/// changed. On Linux such a change may reach every workspace with that commit (hard links).
+fn shared_copies_check(workspace: &Path) -> Option<Check> {
+    let copies = crate::store::checkout::linked(workspace);
+    if copies.is_empty() {
+        return None;
+    }
+    let changed: Vec<String> = copies
+        .keys()
+        .filter(|rel| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(workspace.join(rel))
+                .args([
+                    "--no-optional-locks",
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=no",
+                ])
+                .output()
+                .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+        })
+        .map(|rel| rel.display().to_string())
+        .collect();
+    Some(if changed.is_empty() {
+        Check::new(
+            Status::Ok,
+            "shared checkouts",
+            format!("{} copies, unchanged", copies.len()),
+        )
+    } else {
+        Check::new(
+            Status::Warn,
+            "shared checkouts",
+            format!("changed in {}: {}", workspace.display(), changed.join(", ")),
+        )
+        .hint(Some(
+            "other projects whose manifests are the same use this workspace, and on Linux an \
+             in-place edit may also reach every workspace at that commit (hard links); keep \
+             module changes in your own repository instead",
+        ))
+    })
+}
+
 fn sync_check(plan: &sync::SyncPlan, loaded: &LoadedConfig, home: &ZemHome) -> Check {
     let result = plan.project.read_state().and_then(|state| match state {
         Some(state) => session::check(&state, loaded, home).map(|()| Some(state)),
@@ -397,6 +441,9 @@ fn project_checks(project: crate::Result<LoadedConfig>) -> Vec<Check> {
                 checks.push(Check::new(Status::Warn, "config", warning.clone()));
             }
             checks.push(sync_check(&plan, &loaded, &home));
+            if let Some(state) = plan.project.read_state().ok().flatten() {
+                checks.extend(shared_copies_check(&state.workspace.path));
+            }
         }
         Err(err @ crate::ZemError::ManifestInvalid { .. }) => {
             checks.push(Check::new(Status::Fail, "west.yml", err.to_string()))

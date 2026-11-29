@@ -100,16 +100,20 @@ fn at_commit(env: &EnvBuilder, runner: &Runner, dir: &Path, commit: &str) -> boo
         .is_ok_and(|out| out.trim() == commit)
 }
 
-/// Whether `rel` (relative to a checkout) is git metadata written per workspace: everything in
-/// `.git` but the immutable `objects/`.
+/// Whether `rel` (relative to a checkout) is a file each workspace gets a copy of rather than a
+/// hard link: git metadata written per workspace (everything in `.git` but the immutable
+/// `objects/`), and blobs, which `west blobs fetch` rewrites in place when a hash is wrong.
 fn per_workspace(rel: &Path) -> bool {
+    if rel.starts_with(BLOBS_DIR) {
+        return true;
+    }
     let mut parts = rel.components();
     parts.next().is_some_and(|c| c.as_os_str() == ".git")
         && parts.next().is_none_or(|c| c.as_os_str() != "objects")
 }
 
-/// Copy the tree at `src` to `dst` (which must not exist) as hard links, except per-workspace
-/// git metadata, which is copied. Returns the number of files linked.
+/// Copy the tree at `src` to `dst` (which must not exist) as hard links, except the files each
+/// workspace gets its own copy of ([`per_workspace`]). Returns the number of files linked.
 pub fn link_tree(src: &Path, dst: &Path) -> Result<usize> {
     let mut linked = 0;
     let mut pending = vec![PathBuf::new()];
@@ -368,6 +372,83 @@ pub fn share(
     Ok(state)
 }
 
+/// Where a Zephyr module keeps its blobs, relative to the module (`MODULE_BLOBS_PATH` of
+/// Zephyr's `zephyr_module.py`).
+pub const BLOBS_DIR: &str = "zephyr/blobs";
+
+/// After `west blobs fetch`: add the blobs of copies of shared checkouts to those
+/// checkouts, so the next workspace with the same commit gets them with its copy, and `west
+/// blobs fetch` there finds them present. Each entry is a project's path in the workspace and
+/// its blobs (module.yml's `blobs:`), relative to the project. Files a checkout has are not
+/// replaced; west checks every blob's hash in each workspace, and a failure here is only
+/// noted. Returns the files added. Callers must hold the workspace lock.
+pub fn share_blobs(
+    home: &ZemHome,
+    runner: &Runner,
+    workspace: &Path,
+    projects: &[(&Path, Vec<PathBuf>)],
+) -> usize {
+    let copies = linked(workspace);
+    let mut added = 0;
+    for (rel, blobs) in projects {
+        let Some(key) = copies.get(*rel) else {
+            continue;
+        };
+        let result = lock(home, &lock_name(key)).and_then(|_lock| {
+            // Checked under the lock: gc may have removed the checkout, which must not come
+            // back as a bare blobs directory.
+            let checkout = home.checkouts_dir().join(key);
+            if !checkout.is_dir() {
+                return Ok(0);
+            }
+            add_missing_files(&workspace.join(rel), &checkout, blobs)
+        });
+        match result {
+            Ok(n) => added += n,
+            Err(e) => runner.note(&format!("blobs of {} not shared ({e})", rel.display())),
+        }
+    }
+    if added > 0 {
+        runner.note(&format!("added {added} blob files to shared checkouts"));
+    }
+    added
+}
+
+/// Copy each of `files` (relative paths) that is in `src` but not in `dst` into `dst`: cloned
+/// where the file system can, else copied (never hard-linked, so a blob west rewrites in place
+/// stays this workspace's), at a temporary name renamed into place. Returns the files copied.
+fn add_missing_files(src: &Path, dst: &Path, files: &[PathBuf]) -> Result<usize> {
+    let mut added = 0;
+    for rel in files {
+        let (s, d) = (src.join(rel), dst.join(rel));
+        if !s.is_file() || d.exists() {
+            continue;
+        }
+        let parent = d.parent().unwrap_or(dst);
+        fsutil::create_dir_all(parent)?;
+        // A unique name that does not exist yet, as clonefile(2) requires.
+        let tmp = parent.join(format!(
+            "{}{}-{}",
+            super::STAGING_PREFIX,
+            std::process::id(),
+            added
+        ));
+        let _ = fs::remove_file(&tmp);
+        let result = if crate::platform::clone_tree(&s, &tmp) {
+            Ok(())
+        } else {
+            fs::copy(&s, &tmp).map(|_| ())
+        }
+        .and_then(|()| fs::rename(&tmp, &d));
+        if let Err(e) = result {
+            let _ = fs::remove_file(&tmp);
+            return Err(ZemError::io(&d)(e));
+        }
+        added += 1;
+    }
+    Ok(added)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,6 +460,60 @@ mod tests {
             path: PathBuf::from(rel),
             rel: PathBuf::from(rel),
         }
+    }
+
+    #[test]
+    fn blobs_are_added_to_the_shared_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = ZemHome::new(tmp.path().join("zh"));
+        let runner = Runner::new(None, false).unwrap();
+        let workspace = home.workspaces_dir().join("ws");
+        let rel = Path::new("modules/hal");
+        let key = key("https://example.com/hal", &"a".repeat(40));
+        let blobs = workspace.join(rel).join(BLOBS_DIR);
+        fs::create_dir_all(blobs.join("lib/esp32")).unwrap();
+        fs::write(blobs.join("lib/esp32/a.a"), "new").unwrap();
+        fs::write(blobs.join("b.bin"), "b").unwrap();
+        fs::write(blobs.join(".DS_Store"), "junk").unwrap();
+        let listed: Vec<PathBuf> = ["lib/esp32/a.a", "b.bin", "missing.bin"]
+            .iter()
+            .map(|f| Path::new(BLOBS_DIR).join(f))
+            .collect();
+        let projects = [(rel, listed)];
+        let shared = home.checkouts_dir().join(&key).join(BLOBS_DIR);
+        fs::create_dir_all(&shared).unwrap();
+        fs::write(shared.join("b.bin"), "kept").unwrap();
+
+        // Not a copy of a shared checkout: nothing is added.
+        assert_eq!(share_blobs(&home, &runner, &workspace, &projects), 0);
+        record(&workspace, rel, &key).unwrap();
+        assert_eq!(share_blobs(&home, &runner, &workspace, &projects), 1);
+        assert_eq!(
+            fs::read_to_string(shared.join("lib/esp32/a.a")).unwrap(),
+            "new"
+        );
+        // An independent file, not a link to the workspace's.
+        if let (Some(a), Some(b)) = (
+            crate::platform::file_identity(&shared.join("lib/esp32/a.a")),
+            crate::platform::file_identity(&blobs.join("lib/esp32/a.a")),
+        ) {
+            assert_ne!(a, b);
+        }
+        // Files the checkout has are left alone (west checks hashes in each workspace), and
+        // only listed blobs are shared.
+        assert_eq!(fs::read_to_string(shared.join("b.bin")).unwrap(), "kept");
+        assert!(!shared.join(".DS_Store").exists());
+        assert_eq!(share_blobs(&home, &runner, &workspace, &projects), 0);
+        let names: Vec<_> = fs::read_dir(shared.join("lib/esp32"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["a.a"]);
+
+        // A checkout gc removed is not brought back as a bare blobs directory.
+        fs::remove_dir_all(home.checkouts_dir().join(&key)).unwrap();
+        assert_eq!(share_blobs(&home, &runner, &workspace, &projects), 0);
+        assert!(!home.checkouts_dir().join(&key).exists());
     }
 
     #[test]
@@ -477,6 +612,8 @@ mod tests {
         assert!(!per_workspace(Path::new(".git/objects/pack/p.pack")));
         assert!(!per_workspace(Path::new("kernel/sched.c")));
         assert!(!per_workspace(Path::new("x/.git/index")));
+        assert!(per_workspace(Path::new("zephyr/blobs/lib/a.a")));
+        assert!(!per_workspace(Path::new("zephyr/module.yml")));
     }
 
     /// A git repository with one commit, and that commit.

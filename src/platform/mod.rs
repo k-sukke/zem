@@ -182,8 +182,8 @@ pub fn shares_checkouts() -> bool {
     imp::SHARES_CHECKOUTS
 }
 
-/// Copy the directory tree `src` to `dst` (which must not exist) as a copy-on-write clone in
-/// one call, where the file system can (APFS on macOS). False when it could not; whatever a
+/// Copy the file or directory tree `src` to `dst` (which must not exist) as a copy-on-write
+/// clone in one call, where the file system can (APFS on macOS). False when it could not; whatever a
 /// failure left at `dst` is the caller's to remove.
 pub fn clone_tree(src: &Path, dst: &Path) -> bool {
     imp::clone_tree(src, dst)

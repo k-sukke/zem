@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,6 +19,7 @@ use crate::manifest::{ZEPHYR_PROJECT, override_revisions};
 use crate::platform;
 use crate::process::Runner;
 use crate::project::{ProjectState, STATE_SCHEMA, StoreRef, TargetState};
+use crate::store::checkout;
 use crate::store::registry::{self, ProjectEntry};
 use crate::store::sdk::{self, SdkStore};
 use crate::store::uv::{self, UV_VERSION};
@@ -571,6 +572,26 @@ fn run_steps(
     // The project venv's west, not the shared one: `west blobs` needs Zephyr's requirements
     // (requests and friends) that only the project venv has.
     let project_west = venv::west_bin(&selected.dir);
+    // Blobs already present (a shared checkout had them, so the workspace's copy came with
+    // them) are only checked against their hashes by west.
+    let blob_files: Vec<(&Path, Vec<PathBuf>)> = modules
+        .iter()
+        .filter(|m| cfg.blobs.accept.contains(&m.project))
+        .filter_map(|m| {
+            let files = m.blob_files.iter();
+            let files = files.filter_map(|f| f.strip_prefix(&m.dir).ok().map(Path::to_path_buf));
+            Some((ws.projects.get(&m.project)?.rel.as_path(), files.collect()))
+        })
+        .collect();
+    let had_blobs: BTreeSet<&str> = modules
+        .iter()
+        .filter(|m| {
+            cfg.blobs.accept.contains(&m.project)
+                && !m.blob_files.is_empty()
+                && m.blob_files.iter().all(|f| f.is_file())
+        })
+        .map(|m| m.project.as_str())
+        .collect();
     let fetched = WorkspaceStore {
         dir: &ws_dir,
         west: &project_west,
@@ -579,28 +600,50 @@ fn run_steps(
         checkouts: None,
     }
     .ensure_blobs(&blob_modules, opts.update)?;
+    checkout::share_blobs(home, &runner, &ws_dir, &blob_files);
     // Shown by project name, as [blobs].accept lists them.
-    let fetched: Vec<&str> = cfg
+    let (checked, fetched): (Vec<&str>, Vec<&str>) = cfg
         .blobs
         .accept
         .iter()
         .zip(&blob_modules)
         .filter(|(_, module)| fetched.contains(module))
         .map(|(project, _)| project.as_str())
-        .collect();
+        .partition(|p| had_blobs.contains(p));
+    let mut done = Vec::new();
+    if !fetched.is_empty() {
+        done.push(format!("fetched {}", fetched.join(", ")));
+    }
+    if !checked.is_empty() {
+        done.push(format!("checked {} (already present)", checked.join(", ")));
+    }
     steps.done(if cfg.blobs.accept.is_empty() {
         "none accepted".to_string()
-    } else if fetched.is_empty() {
+    } else if done.is_empty() {
         "up to date".to_string()
     } else {
-        format!("fetched {}", fetched.join(", "))
+        done.join("; ")
     });
     for module in target.vendor.blob_modules {
         if ws.projects.contains_key(*module) && !cfg.blobs.accept.iter().any(|a| a == module) {
-            steps.warn(format!(
-                "{module} has binary blobs that the board may need; review their licenses and \
-                 add \"{module}\" to [blobs].accept to fetch them"
-            ));
+            // Another project in this ZEM_HOME may have fetched them into the shared checkout.
+            let present = modules.iter().any(|m| {
+                m.project == *module
+                    && !m.blob_files.is_empty()
+                    && m.blob_files.iter().all(|f| f.is_file())
+            });
+            steps.warn(if present {
+                format!(
+                    "{module}'s binary blobs are in the workspace (fetched for another project) \
+                     and builds will use them; review their licenses and add \"{module}\" to \
+                     [blobs].accept"
+                )
+            } else {
+                format!(
+                    "{module} has binary blobs that the board may need; review their licenses \
+                     and add \"{module}\" to [blobs].accept to fetch them"
+                )
+            });
         }
     }
 
@@ -706,6 +749,7 @@ mod tests {
             board_root,
             pip_requirements: Vec::new(),
             has_blobs: false,
+            blob_files: Vec::new(),
         }
     }
 
