@@ -20,7 +20,7 @@ pub const SDK_VERSION_FILE: &str = "SDK_VERSION";
 /// `[sdk].version`, or the `SDK_VERSION` file of the Zephyr checkout for `auto`.
 pub fn resolve_version(cfg: &SdkVersion, zephyr_base: &Path) -> Result<String> {
     match cfg {
-        SdkVersion::Exact(v) => Ok(v.trim_start_matches('v').to_string()),
+        SdkVersion::Exact(v) => Ok(v.clone()),
         SdkVersion::Auto => {
             let path = zephyr_base.join(SDK_VERSION_FILE);
             let text = fs::read_to_string(&path).map_err(ZemError::io(&path))?;
@@ -213,7 +213,7 @@ mod tests {
             "0.17.2"
         );
         assert_eq!(
-            resolve_version(&SdkVersion::Exact("v0.17.4".into()), tmp.path()).unwrap(),
+            resolve_version(&SdkVersion::from("v0.17.4".to_string()), tmp.path()).unwrap(),
             "0.17.4"
         );
     }

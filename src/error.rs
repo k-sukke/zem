@@ -82,6 +82,13 @@ pub enum ZemError {
     )]
     CorruptState { path: PathBuf, message: String },
 
+    #[error("{} is corrupt: {message}", path.display())]
+    #[diagnostic(
+        code(zem::store::corrupt_registry),
+        help("{}", crate::store::registry::REGISTRY_HELP)
+    )]
+    CorruptRegistry { path: PathBuf, message: String },
+
     #[error("failed to start `{command}`")]
     #[diagnostic(code(zem::process::spawn))]
     Spawn {

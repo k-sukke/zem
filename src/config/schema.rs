@@ -165,7 +165,8 @@ impl From<String> for SdkVersion {
         if s.is_empty() || s.eq_ignore_ascii_case("auto") {
             SdkVersion::Auto
         } else {
-            SdkVersion::Exact(s.to_string())
+            // `v0.17.4` and `0.17.4` are the same release; the SDK's own names have no `v`.
+            SdkVersion::Exact(s.trim_start_matches('v').to_string())
         }
     }
 }
@@ -334,6 +335,11 @@ mod tests {
         assert_eq!(SdkVersion::from("auto".to_string()), SdkVersion::Auto);
         assert_eq!(
             SdkVersion::from("0.17.4".to_string()),
+            SdkVersion::Exact("0.17.4".into())
+        );
+        // A tag-style `v` is the same version (zem.lock and the SDK's directory have none).
+        assert_eq!(
+            SdkVersion::from("v0.17.4".to_string()),
             SdkVersion::Exact("0.17.4".into())
         );
     }

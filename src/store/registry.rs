@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::Result;
+use crate::error::{Result, ZemError};
 use crate::fsutil;
 use crate::home::ZemHome;
 
@@ -35,18 +35,36 @@ pub struct ProjectEntry {
     pub last_sync: u64,
 }
 
+/// What to do about a registry zem cannot read (shown by sync and `zem cache`).
+pub const REGISTRY_HELP: &str = "zem cache cannot tell which stores projects still use: move the file away, then run `zem sync` in each of your projects before `zem cache gc`";
+
+/// The registry tells gc which stores are in use, so a corrupt one is an error here.
 pub fn load(home: &ZemHome) -> Result<Registry> {
-    Ok(fsutil::read_json(&home.registry_path())?.unwrap_or_default())
+    match fsutil::read_json(&home.registry_path()) {
+        Ok(registry) => Ok(registry.unwrap_or_default()),
+        Err(ZemError::CorruptState { path, message }) => {
+            Err(ZemError::CorruptRegistry { path, message })
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub fn record(home: &ZemHome, project_root: &Path, entry: ProjectEntry) -> Result<()> {
     let _lock = super::lock(home, "registry")?;
     let path: PathBuf = home.registry_path();
-    // A corrupt registry only loses usage tracking; never let it block a sync.
-    let mut registry = fsutil::read_json::<Registry>(&path)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    // Never block a sync over usage tracking, but never replace a registry zem could not
+    // read either: one with only this project would let gc remove stores other projects use.
+    let mut registry = match load(home) {
+        Ok(registry) => registry,
+        Err(err) => {
+            eprintln!(
+                "{} not recording this project in {}: {err}\n  {REGISTRY_HELP}",
+                console::style("warning:").yellow().bold(),
+                path.display()
+            );
+            return Ok(());
+        }
+    };
     registry
         .projects
         .insert(project_root.to_string_lossy().into_owned(), entry);
@@ -76,5 +94,19 @@ mod tests {
         let reg = load(&home).unwrap();
         assert_eq!(reg.projects.len(), 2);
         assert_eq!(reg.projects["/a"].workspace, "w2");
+    }
+
+    #[test]
+    fn keeps_a_corrupt_registry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = ZemHome::new(tmp.path().to_path_buf());
+        std::fs::write(home.registry_path(), "{ not json").unwrap();
+        // A sync still succeeds, but does not replace what gc relies on.
+        record(&home, Path::new("/a"), entry("w1")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.registry_path()).unwrap(),
+            "{ not json"
+        );
+        assert!(matches!(load(&home), Err(ZemError::CorruptRegistry { .. })));
     }
 }
