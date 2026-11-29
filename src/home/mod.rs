@@ -51,6 +51,11 @@ impl ZemHome {
         self.root.join("workspaces")
     }
 
+    /// Project checkouts shared between workspaces, one per URL and commit.
+    pub fn checkouts_dir(&self) -> PathBuf {
+        self.root.join("checkouts")
+    }
+
     pub fn venvs_dir(&self) -> PathBuf {
         self.root.join("venvs")
     }

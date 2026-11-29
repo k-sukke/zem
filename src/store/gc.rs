@@ -29,6 +29,8 @@ pub enum Kind {
     Venv,
     Sdk,
     Toolchain,
+    /// A project checkout shared by workspaces; in use while a workspace in use links to it.
+    Checkout,
     /// Zephyr board metadata `zem init` fetched. No project uses it after init, so gc removes
     /// it; the next init fetches it again.
     Index,
@@ -43,6 +45,7 @@ impl Kind {
             Kind::Sdk => "sdk",
             Kind::Toolchain => "toolchain",
             Kind::Index => "index",
+            Kind::Checkout => "checkout",
             Kind::Leftover => "leftover",
         }
     }
@@ -188,6 +191,20 @@ fn leftover(name: String, path: PathBuf, lock: Option<String>) -> Store {
 
 fn scan(home: &ZemHome, refs: &References) -> Vec<Store> {
     let mut stores = Vec::new();
+    // Workspaces hard-link the shared checkouts' files: those count once, as the checkouts'.
+    let checkouts: Vec<(String, String, PathBuf)> = subdirs(&home.checkouts_dir())
+        .into_iter()
+        .flat_map(|(repo, repo_path)| {
+            subdirs(&repo_path)
+                .into_iter()
+                .filter(|(commit, _)| !commit.starts_with(STAGING_PREFIX))
+                .map(move |(commit, path)| (repo.clone(), commit, path))
+        })
+        .collect();
+    let shared: std::collections::HashSet<fsutil::FileId> = checkouts
+        .iter()
+        .flat_map(|(_, _, path)| fsutil::file_ids(path))
+        .collect();
     for (kind, dir, map, prefix) in [
         (
             Kind::Workspace,
@@ -200,7 +217,7 @@ fn scan(home: &ZemHome, refs: &References) -> Vec<Store> {
         for (name, path) in subdirs(&dir) {
             stores.push(Store {
                 kind,
-                size: fsutil::dir_size(&path),
+                size: fsutil::dir_size_except(&path, &shared),
                 users: users(map, &name),
                 lock: Some(format!("{prefix}-{name}")),
                 name,
@@ -268,6 +285,36 @@ fn scan(home: &ZemHome, refs: &References) -> Vec<Store> {
             users: users(&refs.sdks, version),
             path,
             lock,
+        });
+    }
+
+    // A checkout is used by the projects of the workspaces that link to it.
+    let mut checkout_users: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    for ws in stores.iter().filter(|s| s.kind == Kind::Workspace) {
+        for key in super::checkout::linked(&ws.path) {
+            let users = checkout_users.entry(key).or_default();
+            for user in &ws.users {
+                if !users.contains(user) {
+                    users.push(user.clone());
+                }
+            }
+        }
+    }
+    // Interrupted shares leave staging directories next to the commits of a repository.
+    for (repo, repo_path) in subdirs(&home.checkouts_dir()) {
+        stores.extend(staging_leftovers(&repo_path, &format!("checkouts/{repo}")));
+    }
+    for (repo, commit, path) in checkouts {
+        let key = Path::new(&repo).join(&commit);
+        // `zephyr-1a2b3c4d` → `zephyr`: the hash only tells forks apart.
+        let shown = repo.rsplit_once('-').map_or(repo.as_str(), |(n, _)| n);
+        stores.push(Store {
+            kind: Kind::Checkout,
+            name: format!("{shown}@{}", commit.chars().take(12).collect::<String>()),
+            size: fsutil::dir_size(&path),
+            users: checkout_users.get(&key).cloned().unwrap_or_default(),
+            lock: Some(super::checkout::lock_name(&key)),
+            path,
         });
     }
 
@@ -397,6 +444,12 @@ pub fn collect(home: &ZemHome, dry_run: bool) -> Result<GcReport> {
         };
         if !dry_run {
             discard(home, &store.path)?;
+            // The last commit of a repository takes the repository's directory with it.
+            if store.kind == Kind::Checkout
+                && let Some(repo) = store.path.parent()
+            {
+                let _ = fs::remove_dir(repo);
+            }
         }
         drop(guard);
         report.removed.push(store);
@@ -577,6 +630,77 @@ mod tests {
         assert_eq!(subdirs(&f.home.trash_dir()), []);
         assert_eq!(registry::load(&f.home).unwrap().projects.len(), 1);
         assert!(collect(&f.home, false).unwrap().removed.is_empty());
+    }
+
+    #[test]
+    fn checkouts_live_as_long_as_a_workspace_in_use_links_them() {
+        let f = fixture();
+        let a = project(&f, "a", "riscv64-zephyr-elf");
+        let checkouts = f.home.checkouts_dir();
+        let shared = Path::new("zephyr-1a2b3c4d").join("a".repeat(40));
+        let only_old = Path::new("lib-5e6f7a8b").join("b".repeat(40));
+        let orphan = Path::new("lib-5e6f7a8b").join("c".repeat(40));
+        for key in [&shared, &only_old, &orphan] {
+            fs::create_dir_all(checkouts.join(key)).unwrap();
+            fs::write(checkouts.join(key).join("f"), "x").unwrap();
+        }
+        let link = |ws: &str, keys: &[&PathBuf]| {
+            let keys: BTreeSet<&PathBuf> = keys.iter().copied().collect();
+            fsutil::write_json(
+                &f.home
+                    .workspaces_dir()
+                    .join(ws)
+                    .join(super::super::checkout::CHECKOUTS_FILE),
+                &keys,
+            )
+            .unwrap();
+        };
+        link("ws-a", &[&shared]);
+        link("ws-old", &[&shared, &only_old]);
+
+        let usage = usage(&f.home).unwrap();
+        let store = |name: &str| usage.stores.iter().find(|s| s.name == name).unwrap();
+        let zephyr = format!("zephyr@{}", "a".repeat(12));
+        assert_eq!(store(&zephyr).users, std::slice::from_ref(&a));
+        assert!(!store(&format!("lib@{}", "b".repeat(12))).in_use());
+
+        // ws-old goes, and with it what only ws-old linked; ws-a keeps the shared checkout.
+        collect(&f.home, false).unwrap();
+        assert!(checkouts.join(&shared).is_dir());
+        assert!(!checkouts.join(&only_old).exists());
+        assert!(!checkouts.join(&orphan).exists());
+    }
+
+    #[test]
+    fn hard_links_into_checkouts_count_once() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
+        let f = fixture();
+        project(&f, "a", "riscv64-zephyr-elf");
+        let checkout = f
+            .home
+            .checkouts_dir()
+            .join("zephyr-1a2b3c4d")
+            .join("a".repeat(40));
+        fs::create_dir_all(&checkout).unwrap();
+        fs::write(checkout.join("big"), vec![0u8; 1000]).unwrap();
+        let ws = f.home.workspaces_dir().join("ws-a");
+        fs::hard_link(checkout.join("big"), ws.join("big")).unwrap();
+        fs::write(ws.join("own"), vec![0u8; 10]).unwrap();
+        let usage = usage(&f.home).unwrap();
+        let size = |name: &str| usage.stores.iter().find(|s| s.name == name).unwrap().size;
+        assert_eq!(size("ws-a"), 10, "the linked file is the checkout's");
+        assert_eq!(size(&format!("zephyr@{}", "a".repeat(12))), 1000);
+    }
+
+    #[test]
+    fn removing_the_last_commit_removes_the_repository_directory() {
+        let f = fixture();
+        let repo = f.home.checkouts_dir().join("lib-5e6f7a8b");
+        fs::create_dir_all(repo.join("b".repeat(40))).unwrap();
+        collect(&f.home, false).unwrap();
+        assert!(!repo.exists());
     }
 
     #[test]

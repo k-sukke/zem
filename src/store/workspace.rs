@@ -44,7 +44,10 @@ pub struct WorkspaceStore<'a> {
 pub struct WorkspaceProject {
     pub url: String,
     pub commit: String,
+    /// The project's directory (resolved), inside the workspace.
     pub path: PathBuf,
+    /// Where the project sits in the workspace (west's `path`).
+    pub rel: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -93,8 +96,15 @@ impl WorkspaceStore<'_> {
     }
 
     /// Callers must hold the workspace lock. An existing workspace is only updated again with
-    /// `force_update` (to repair its checkouts); its manifest never changes.
-    pub fn ensure(&self, source: Source<'_>, force_update: bool) -> Result<WorkspaceState> {
+    /// `force_update` (to repair its checkouts); its manifest never changes. A new workspace
+    /// goes through `share` (given its frozen manifest) before its marker is written, so a
+    /// sync interrupted there leaves an incomplete workspace that the next sync redoes.
+    pub fn ensure(
+        &self,
+        source: Source<'_>,
+        force_update: bool,
+        share: impl FnOnce(&str, WorkspaceState) -> Result<WorkspaceState>,
+    ) -> Result<WorkspaceState> {
         let previous = self.marker();
         let created = previous.is_none();
         if created {
@@ -125,7 +135,10 @@ impl WorkspaceStore<'_> {
             self.update()?;
         }
 
-        let state = self.read_state(created)?;
+        let mut state = self.read_state(created)?;
+        if created {
+            state = share(&self.manifest_text()?, state)?;
+        }
         write_marker(
             self.dir,
             &WorkspaceMarker {
@@ -178,10 +191,23 @@ impl WorkspaceStore<'_> {
         Ok(())
     }
 
-    fn read_state(&self, created: bool) -> Result<WorkspaceState> {
+    pub fn read_state(&self, created: bool) -> Result<WorkspaceState> {
         let mut cmd = self.west();
-        cmd.args(["list", "-f", "{name} {abspath}"]);
-        let paths = parse_west_list(&self.runner.output(&mut cmd)?);
+        cmd.args(["list", "-f", "{name} {path}"]);
+        let rels: BTreeMap<String, PathBuf> = self
+            .runner
+            .output(&mut cmd)?
+            .lines()
+            .filter_map(|line| line.trim().split_once(' '))
+            .map(|(name, rel)| (name.to_string(), PathBuf::from(rel.trim())))
+            .collect();
+        let paths: BTreeMap<String, PathBuf> = rels
+            .iter()
+            .map(|(name, rel)| {
+                let path = self.dir.join(rel);
+                (name.clone(), platform::canonicalize(&path).unwrap_or(path))
+            })
+            .collect();
         let names: Vec<&str> = paths
             .keys()
             .map(String::as_str)
@@ -198,13 +224,14 @@ impl WorkspaceStore<'_> {
             else {
                 continue;
             };
-            if let Some(path) = paths.get(name) {
+            if let (Some(path), Some(rel)) = (paths.get(name), rels.get(name)) {
                 projects.insert(
                     name.to_string(),
                     WorkspaceProject {
                         url: url.trim().to_string(),
                         commit: sha.to_string(),
                         path: path.clone(),
+                        rel: rel.clone(),
                     },
                 );
             }

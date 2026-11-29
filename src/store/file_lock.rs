@@ -61,7 +61,15 @@ mod tests {
         assert!(matches!(probe.try_lock(), Err(TryLockError::WouldBlock)));
         assert!(FileLock::try_exclusive(&path).unwrap().is_none());
         drop(first);
-        assert!(probe.try_lock().is_ok());
+        // A child process another test forks holds copies of open descriptors until it execs,
+        // which can keep the lock for a moment after the drop.
+        let released = (0..200).any(|_| {
+            probe.try_lock().is_ok() || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                false
+            }
+        });
+        assert!(released);
         drop(probe);
         assert!(FileLock::try_exclusive(&path).unwrap().is_some());
     }

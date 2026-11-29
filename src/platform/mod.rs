@@ -176,6 +176,29 @@ pub fn symlink_dir(target: &Path, link: &Path) -> io::Result<()> {
     imp::symlink_dir(target, link)
 }
 
+/// Whether project checkouts are shared between workspaces on this OS. Not on Windows yet:
+/// git with NTFS hard links has not been checked there.
+pub fn shares_checkouts() -> bool {
+    imp::SHARES_CHECKOUTS
+}
+
+/// Create a file symlink pointing at `target` (copied as is from another tree).
+pub fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
+    imp::symlink_file(target, link)
+}
+
+/// Identity of a file on disk, the same for all of its hard links (`None` where unknown).
+pub fn metadata_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    imp::metadata_identity(meta)
+}
+
+#[cfg(test)]
+pub fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| metadata_identity(&m))
+}
+
 /// Canonicalize without producing `\\?\` verbatim paths on Windows.
 pub fn canonicalize(p: &Path) -> io::Result<PathBuf> {
     dunce::canonicalize(p)

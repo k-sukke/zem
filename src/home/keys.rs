@@ -123,6 +123,25 @@ impl VenvKey {
     }
 }
 
+/// A project checkout shared by every workspace that has the same URL at the same commit:
+/// `<name>-<url hash>/<commit>` under `checkouts/`.
+pub fn checkout_dir_name(url: &str, commit: &str) -> (String, String) {
+    let url = normalize_git_url(url);
+    let name = url
+        .rsplit(['/', ':'])
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or("project");
+    (
+        format!(
+            "{}-{}",
+            slug(name, 32),
+            short_hash("zem-checkout-v1", &[&url])
+        ),
+        commit.trim().to_string(),
+    )
+}
+
 /// The shared venv that runs west before a workspace exists. It depends only on the Python
 /// version and the bootstrap packages, so every project with the same pair reuses it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -173,6 +192,20 @@ mod tests {
         assert_ne!(a, key(r#"{"manifest":2}"#));
         let overrides = BTreeMap::from([("hal".to_string(), "a".repeat(40))]);
         assert_ne!(a, WorkspaceKey::new(r#"{"manifest":1}"#, &overrides));
+    }
+
+    #[test]
+    fn checkout_names_follow_the_url() {
+        let (a, commit) = checkout_dir_name(
+            "https://github.com/zephyrproject-rtos/zephyr.git/",
+            &"a".repeat(40),
+        );
+        assert!(a.starts_with("zephyr-"), "{a}");
+        assert_eq!(commit, "a".repeat(40));
+        let (b, _) = checkout_dir_name("https://github.com/zephyrproject-rtos/zephyr", "x");
+        assert_eq!(a, b, "cosmetic URL differences are the same repository");
+        let (fork, _) = checkout_dir_name("git@github.com:acme/zephyr", "x");
+        assert!(fork.starts_with("zephyr-") && fork != a);
     }
 
     #[test]

@@ -19,6 +19,7 @@ use crate::manifest::{ZEPHYR_PROJECT, override_revisions};
 use crate::platform;
 use crate::process::Runner;
 use crate::project::{ProjectState, STATE_SCHEMA, StoreRef, TargetState};
+use crate::store::checkout;
 use crate::store::registry::{self, ProjectEntry};
 use crate::store::sdk::{self, SdkStore};
 use crate::store::uv::{self, UV_VERSION};
@@ -395,7 +396,20 @@ fn run_steps(
         &format!("workspace-{}", base_key.dir_name()),
     )?];
     let base_dir = home.workspace_dir(&base_key);
-    let mut ws = store(&base_dir).ensure(Source::Pinned(&manifest.to_yaml()), opts.update)?;
+    // A new workspace's projects are shared through `checkouts/`, so the same commit of a
+    // project is on disk once however many manifests use it.
+    let share = |dir: &Path| {
+        let dir = dir.to_path_buf();
+        let (west_env, runner) = (&west_env, &runner);
+        move |frozen: &str, ws: WorkspaceState| {
+            checkout::share(home, west_env, runner, &dir, frozen, ws)
+        }
+    };
+    let mut ws = store(&base_dir).ensure(
+        Source::Pinned(&manifest.to_yaml()),
+        opts.update,
+        share(&base_dir),
+    )?;
     let mut ws_note = if ws.created { "created" } else { "reused" };
     // Projects an import names at a branch were frozen when the workspace was created.
     // zem.lock may pin them elsewhere, and `--update` moves them to the branches' current
@@ -428,7 +442,7 @@ fn run_steps(
                 &format!("workspace-{}", ws_key.dir_name()),
             )?);
             ws_dir = home.workspace_dir(&ws_key);
-            ws = store(&ws_dir).ensure(Source::Frozen(&text), opts.update)?;
+            ws = store(&ws_dir).ensure(Source::Frozen(&text), opts.update, share(&ws_dir))?;
             ws_note = if ws.created {
                 "created (imported projects at other commits)"
             } else {
@@ -752,6 +766,7 @@ mod tests {
                     url: String::new(),
                     commit: String::new(),
                     path: PathBuf::from(name),
+                    rel: PathBuf::from(name),
                 },
             )
         };

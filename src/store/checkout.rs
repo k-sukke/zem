@@ -1,0 +1,539 @@
+//! Project checkouts shared between workspaces, one per URL and commit, under
+//! `ZEM_HOME/checkouts/<name>-<url hash>/<commit>/`.
+//!
+//! A new workspace is fetched as usual. Then each project is shared: the first workspace
+//! with a commit hard-links its checkout into the store; later ones replace their own checkout
+//! with a hard-linked copy of the store's. A project directory stays a real directory in its
+//! workspace, so west and Zephyr see ordinary paths (a symlinked `zephyr/` breaks both: see
+//! docs/checkout-sharing-design.md §3.3), while the files' contents are on disk once.
+//!
+//! The files are hard links: writing one in place (as vim does for files with several links,
+//! or a `>>` from the shell) changes it for every workspace with that commit, while tools that
+//! replace files (git checkout, many editors) only break their own copy's link. Zephyr and
+//! HALs in `~/.zem` are not meant to be edited; a shared copy that was changed anyway is
+//! never copied again (it is replaced from the next workspace with that commit). In `.git`,
+//! only `objects/` is linked; the index, HEAD and refs are written per workspace and copied.
+//!
+//! The store holds no state the workspaces depend on: removing a checkout from it leaves the
+//! workspaces' copies intact (each file lives as long as one of its links does).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_yaml_ng::Value;
+
+use super::{StagedDir, lock};
+use crate::env::EnvBuilder;
+use crate::error::{Result, ZemError};
+use crate::fsutil;
+use crate::home::ZemHome;
+use crate::home::keys::checkout_dir_name;
+use crate::process::Runner;
+use crate::store::workspace::{WorkspaceProject, WorkspaceState};
+
+/// The shared checkouts a workspace was made from, relative to `checkouts/`. Read by
+/// `zem cache` to tell which projects use a checkout.
+pub const CHECKOUTS_FILE: &str = ".zem-checkouts.json";
+
+/// Path of the checkout of `url` at `commit`, relative to `checkouts/`.
+pub fn key(url: &str, commit: &str) -> PathBuf {
+    let (repo, commit) = checkout_dir_name(url, commit);
+    Path::new(&repo).join(commit)
+}
+
+/// Lock guarding one checkout while it is created or copied.
+pub fn lock_name(key: &Path) -> String {
+    format!(
+        "checkout-{}",
+        key.to_string_lossy().replace(['/', '\\'], "-")
+    )
+}
+
+/// The shared checkouts a workspace uses, as recorded in its directory.
+pub fn linked(workspace: &Path) -> BTreeSet<PathBuf> {
+    fsutil::read_json::<BTreeSet<PathBuf>>(&workspace.join(CHECKOUTS_FILE))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// Projects that keep a checkout of their own: those whose directory holds another project
+/// or lies inside one (one project's copy would contain the other's files), and those with
+/// submodules (not checked yet).
+fn unshared(projects: &BTreeMap<String, WorkspaceProject>, frozen: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (name, p) in projects {
+        if projects.iter().any(|(other, o)| {
+            other != name && (o.rel.starts_with(&p.rel) || p.rel.starts_with(&o.rel))
+        }) {
+            out.insert(name.clone());
+        }
+    }
+    let value: Value = serde_yaml_ng::from_str(frozen).unwrap_or(Value::Null);
+    for project in value
+        .get("manifest")
+        .and_then(|m| m.get("projects"))
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+    {
+        let submodules = project
+            .get("submodules")
+            .is_some_and(|s| !matches!(s, Value::Bool(false) | Value::Null));
+        if submodules && let Some(name) = project.get("name").and_then(Value::as_str) {
+            out.insert(name.to_string());
+        }
+    }
+    out
+}
+
+/// Whether `dir` is a git checkout of `commit`.
+fn at_commit(env: &EnvBuilder, runner: &Runner, dir: &Path, commit: &str) -> bool {
+    let mut cmd = env.command("git");
+    cmd.arg("-C").arg(dir).args(["rev-parse", "HEAD"]);
+    runner
+        .output(&mut cmd)
+        .is_ok_and(|out| out.trim() == commit)
+}
+
+/// Whether `rel` (relative to a checkout) is git metadata written per workspace: everything in
+/// `.git` but the immutable `objects/`.
+fn per_workspace(rel: &Path) -> bool {
+    let mut parts = rel.components();
+    parts.next().is_some_and(|c| c.as_os_str() == ".git")
+        && parts.next().is_none_or(|c| c.as_os_str() != "objects")
+}
+
+/// Copy the tree at `src` to `dst` (which must not exist) as hard links, except per-workspace
+/// git metadata, which is copied. Returns the number of files linked.
+pub fn link_tree(src: &Path, dst: &Path) -> Result<usize> {
+    let mut linked = 0;
+    let mut pending = vec![PathBuf::new()];
+    while let Some(rel) = pending.pop() {
+        let dir = dst.join(&rel);
+        fs::create_dir(&dir).map_err(ZemError::io(&dir))?;
+        let from = src.join(&rel);
+        for entry in fs::read_dir(&from).map_err(ZemError::io(&from))? {
+            let entry = entry.map_err(ZemError::io(&from))?;
+            let rel = rel.join(entry.file_name());
+            let (s, d) = (src.join(&rel), dst.join(&rel));
+            let kind = entry.file_type().map_err(ZemError::io(&s))?;
+            if kind.is_dir() {
+                pending.push(rel);
+            } else if kind.is_symlink() {
+                let target = fs::read_link(&s).map_err(ZemError::io(&s))?;
+                crate::platform::symlink_file(&target, &d).map_err(ZemError::io(&d))?;
+            } else if per_workspace(&rel) {
+                fs::copy(&s, &d).map_err(ZemError::io(&d))?;
+            } else {
+                fs::hard_link(&s, &d).map_err(ZemError::io(&d))?;
+                linked += 1;
+            }
+        }
+    }
+    Ok(linked)
+}
+
+/// Whether `dir` is a checkout of `commit` with no changes to its tracked files, so it can be
+/// copied for another workspace. A file edited in place through a hard link shows up here.
+fn is_clean_at(env: &EnvBuilder, runner: &Runner, dir: &Path, commit: &str) -> bool {
+    if !at_commit(env, runner, dir, commit) {
+        return false;
+    }
+    let mut cmd = env.command("git");
+    cmd.arg("-C")
+        .arg(dir)
+        .args(["status", "--porcelain", "--untracked-files=no"]);
+    runner
+        .output(&mut cmd)
+        .is_ok_and(|out| out.trim().is_empty())
+}
+
+/// A staging directory in `parent`. gc may remove an empty repository directory between
+/// creating `parent` and the staging directory in it, so that is tried twice.
+fn staged_in(parent: &Path) -> Result<StagedDir> {
+    StagedDir::new_in(parent).or_else(|_| StagedDir::new_in(parent))
+}
+
+enum Shared {
+    /// This workspace's checkout became the shared one.
+    Stored(usize),
+    /// This workspace's checkout was replaced with a copy of the shared one.
+    Reused,
+}
+
+/// Share one project. `Err` is returned only when the workspace's checkout may have been left
+/// damaged; any other failure keeps the workspace's own checkout (`Ok(None)`).
+fn share_project(
+    home: &ZemHome,
+    env: &EnvBuilder,
+    runner: &Runner,
+    workspace: &Path,
+    at: &Path,
+    key: &Path,
+    commit: &str,
+) -> Result<std::result::Result<Shared, String>> {
+    let dest = home.checkouts_dir().join(key);
+    let _lock = lock(home, &lock_name(key))?;
+    if is_clean_at(env, runner, &dest, commit) {
+        // Copy the shared checkout, then swap it in with two renames; the workspace's own
+        // checkout goes with the staging directory.
+        let staged = match staged_in(workspace) {
+            Ok(staged) => staged,
+            Err(e) => return Ok(Err(e.to_string())),
+        };
+        let (copy, old) = (staged.path().join("copy"), staged.path().join("old"));
+        if let Err(e) = link_tree(&dest, &copy) {
+            return Ok(Err(e.to_string()));
+        }
+        if let Err(e) = fs::rename(at, &old) {
+            return Ok(Err(e.to_string()));
+        }
+        if let Err(e) = fs::rename(&copy, at) {
+            let _ = fs::rename(&old, at);
+            return Err(ZemError::io(at)(e));
+        }
+        return Ok(Ok(Shared::Reused));
+    }
+    // The first workspace with this commit (or the shared copy was changed): this checkout
+    // becomes the shared one. Only the store is touched.
+    let parent = dest.parent().unwrap_or(&dest);
+    let result = (|| -> Result<usize> {
+        fsutil::create_dir_all(parent)?;
+        let staged = staged_in(parent)?;
+        let copy = staged.path().join("checkout");
+        let files = link_tree(at, &copy)?;
+        if dest.exists() {
+            super::gc::discard(home, &dest)?;
+        }
+        fs::rename(&copy, &dest).map_err(ZemError::io(&dest))?;
+        Ok(files)
+    })();
+    Ok(result.map(Shared::Stored).map_err(|e| e.to_string()))
+}
+
+/// Share the projects of a freshly fetched workspace through the store. Run before the
+/// workspace's marker is written, so an interrupted share is redone by the next sync.
+/// Project paths do not change: each stays a real directory in the workspace.
+pub fn share(
+    home: &ZemHome,
+    env: &EnvBuilder,
+    runner: &Runner,
+    workspace: &Path,
+    frozen: &str,
+    state: WorkspaceState,
+) -> Result<WorkspaceState> {
+    if !crate::platform::shares_checkouts() {
+        return Ok(state);
+    }
+    // Leftovers of an earlier, interrupted share of this workspace.
+    for entry in fs::read_dir(workspace).into_iter().flatten().flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(super::STAGING_PREFIX)
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    let keep = unshared(&state.projects, frozen);
+    let mut keys: BTreeSet<PathBuf> = linked(workspace);
+    for (name, project) in &state.projects {
+        if keep.contains(name) {
+            continue;
+        }
+        let at = workspace.join(&project.rel);
+        let key = key(&project.url, &project.commit);
+        match share_project(home, env, runner, workspace, &at, &key, &project.commit)? {
+            Ok(Shared::Reused) => runner.note(&format!("{name}: copied from {}", key.display())),
+            Ok(Shared::Stored(files)) => runner.note(&format!(
+                "{name}: stored {files} files as {}",
+                key.display()
+            )),
+            Err(why) => {
+                runner.note(&format!("{name}: keeps its own checkout ({why})"));
+                continue;
+            }
+        }
+        keys.insert(key);
+        fsutil::write_json(&workspace.join(CHECKOUTS_FILE), &keys)?;
+    }
+    Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(rel: &str) -> WorkspaceProject {
+        WorkspaceProject {
+            url: format!("https://x/{rel}"),
+            commit: "a".repeat(40),
+            path: PathBuf::from(rel),
+            rel: PathBuf::from(rel),
+        }
+    }
+
+    #[test]
+    fn nested_projects_and_submodules_are_not_shared() {
+        let projects: BTreeMap<String, WorkspaceProject> = [
+            ("zephyr", "zephyr"),
+            ("hal", "modules/hal/espressif"),
+            ("outer", "lib"),
+            ("inner", "lib/inner"),
+            ("subs", "modules/subs"),
+            // A shared prefix of characters is not nesting.
+            ("libx", "libx"),
+        ]
+        .into_iter()
+        .map(|(n, r)| (n.to_string(), project(r)))
+        .collect();
+        let frozen = "manifest:\n  projects:\n  - name: subs\n    submodules: true\n  - name: hal\n    submodules: false\n";
+        let kept: Vec<_> = unshared(&projects, frozen).into_iter().collect();
+        assert_eq!(kept, ["inner", "outer", "subs"]);
+    }
+
+    #[test]
+    fn keys_are_per_url_and_commit() {
+        let a = key(
+            "https://github.com/zephyrproject-rtos/zephyr",
+            &"a".repeat(40),
+        );
+        assert_eq!(a.file_name().unwrap(), "a".repeat(40).as_str());
+        assert_eq!(
+            a,
+            key(
+                "https://github.com/zephyrproject-rtos/zephyr.git",
+                &"a".repeat(40)
+            )
+        );
+        assert_ne!(a, key("https://example.com/zephyr", &"a".repeat(40)));
+        assert!(!lock_name(&a).contains('/'));
+    }
+
+    fn inode(path: &Path) -> Option<(u64, u64)> {
+        crate::platform::file_identity(path)
+    }
+
+    /// The one checkout the store holds in these tests.
+    fn store_checkout(home: &ZemHome) -> PathBuf {
+        let repo = std::fs::read_dir(home.checkouts_dir())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        std::fs::read_dir(repo)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
+            .unwrap()
+    }
+
+    fn store_file(home: &ZemHome) -> PathBuf {
+        store_checkout(home).join("f")
+    }
+
+    fn dest_index(home: &ZemHome) -> PathBuf {
+        store_checkout(home).join(".git").join("index")
+    }
+
+    #[test]
+    fn only_objects_of_git_are_linked() {
+        assert!(per_workspace(Path::new(".git/index")));
+        assert!(per_workspace(Path::new(".git/refs/heads/main")));
+        assert!(!per_workspace(Path::new(".git/objects/pack/p.pack")));
+        assert!(!per_workspace(Path::new("kernel/sched.c")));
+        assert!(!per_workspace(Path::new("x/.git/index")));
+    }
+
+    /// A git repository with one commit, and that commit.
+    fn repo(dir: &Path) -> String {
+        std::fs::create_dir_all(dir).unwrap();
+        git(dir, &["init", "-q"]);
+        std::fs::write(dir.join("f"), "x").unwrap();
+        git(dir, &["add", "f"]);
+        git(dir, &["commit", "-qm", "c"]);
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    /// A workspace with a fresh clone of `url` at `modules/lib`, shared.
+    fn share_clone(home: &ZemHome, ws: &str, url: &str, commit: &str) -> PathBuf {
+        let workspace = home.workspaces_dir().join(ws);
+        std::fs::create_dir_all(workspace.join("modules")).unwrap();
+        let at = workspace.join("modules").join("lib");
+        git(&workspace, &["clone", "-q", url, at.to_str().unwrap()]);
+        let state = WorkspaceState {
+            zephyr_base: PathBuf::new(),
+            projects: BTreeMap::from([(
+                "lib".to_string(),
+                WorkspaceProject {
+                    url: url.to_string(),
+                    commit: commit.to_string(),
+                    path: at.clone(),
+                    rel: PathBuf::from("modules/lib"),
+                },
+            )]),
+            created: true,
+        };
+        let env = EnvBuilder::from_current();
+        let runner = Runner::new(None, false).unwrap();
+        share(home, &env, &runner, &workspace, "", state).unwrap();
+        at
+    }
+
+    #[test]
+    fn a_shared_copy_changed_in_place_is_not_copied_again() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let home = ZemHome::new(tmp.path().join("zh"));
+        let remote = tmp.path().join("remote");
+        let commit = repo(&remote);
+        let url = format!("file://{}", remote.display());
+        let a = share_clone(&home, "ws-a", &url, &commit);
+        // An in-place write through a hard link reaches the shared copy.
+        std::fs::write(a.join("f"), "edited").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(store_file(&home)).unwrap(),
+            "edited"
+        );
+        let b = share_clone(&home, "ws-b", &url, &commit);
+        assert_eq!(std::fs::read_to_string(b.join("f")).unwrap(), "x");
+        // ws-b's clean checkout replaced the changed shared copy.
+        assert_eq!(inode(&b.join("f")), inode(&store_file(&home)));
+        assert_ne!(inode(&a.join("f")), inode(&b.join("f")));
+    }
+
+    #[test]
+    fn a_failed_link_keeps_the_workspace_checkout() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let home = ZemHome::new(tmp.path().join("zh"));
+        let remote = tmp.path().join("remote");
+        let commit = repo(&remote);
+        let url = format!("file://{}", remote.display());
+        // `checkouts/` cannot be created: a file is in the way.
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(home.checkouts_dir(), "").unwrap();
+        let at = share_clone(&home, "ws-a", &url, &commit);
+        assert!(at.join("f").is_file() && at.join(".git").is_dir());
+        assert!(linked(&home.workspaces_dir().join("ws-a")).is_empty());
+    }
+
+    #[test]
+    fn shares_a_commit_once_and_links_both_workspaces() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let home = ZemHome::new(tmp.path().join("zh"));
+        let remote = tmp.path().join("remote");
+        let git = |dir: &Path, args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        std::fs::create_dir_all(&remote).unwrap();
+        git(&remote, &["init", "-q"]);
+        std::fs::write(remote.join("f"), "x").unwrap();
+        git(&remote, &["add", "f"]);
+        git(&remote, &["commit", "-qm", "c"]);
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&remote)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        let commit = String::from_utf8(out.stdout).unwrap().trim().to_string();
+        let url = format!("file://{}", remote.display());
+
+        let env = EnvBuilder::from_current();
+        let runner = Runner::new(None, false).unwrap();
+        let mut stored = Vec::new();
+        for ws in ["ws-a", "ws-b"] {
+            let workspace = home.workspaces_dir().join(ws);
+            std::fs::create_dir_all(workspace.join("modules")).unwrap();
+            let at = workspace.join("modules").join("lib");
+            git(tmp.path(), &["clone", "-q", &url, at.to_str().unwrap()]);
+            let state = WorkspaceState {
+                zephyr_base: PathBuf::new(),
+                projects: BTreeMap::from([(
+                    "lib".to_string(),
+                    WorkspaceProject {
+                        url: url.clone(),
+                        commit: commit.clone(),
+                        path: at.clone(),
+                        rel: PathBuf::from("modules/lib"),
+                    },
+                )]),
+                created: true,
+            };
+            let state = share(&home, &env, &runner, &workspace, "", state).unwrap();
+            // A real directory, with files shared with the store.
+            assert!(std::fs::symlink_metadata(&at).unwrap().is_dir());
+            assert_eq!(state.projects["lib"].path, at);
+            assert_eq!(linked(&workspace).len(), 1);
+            stored.push(inode(&at.join("f")));
+            // Per-workspace git metadata is a copy.
+            assert_ne!(
+                inode(&at.join(".git").join("index")),
+                inode(&dest_index(&home))
+            );
+        }
+        assert_eq!(stored[0], stored[1]);
+        assert_eq!(stored[0], inode(&store_file(&home)));
+        // git sees a clean checkout through the links.
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(
+                home.workspaces_dir()
+                    .join("ws-b")
+                    .join("modules")
+                    .join("lib"),
+            )
+            .args(["status", "--porcelain"])
+            .output()
+            .unwrap();
+        assert!(
+            out.stdout.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+}
