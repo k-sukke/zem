@@ -15,8 +15,10 @@ Releases before 0.3.0 are listed on the [GitHub releases page](https://github.co
 
 ### Changed
 
-- A project whose `zem.lock` was written by an older zem stops at the Python step: its pins exclude the new
-  packages (pyOCD needs `pylink-square<2`). `zem sync` says so; run `zem sync --update` once to re-resolve.
+- An older `zem.lock` no longer matches: pyOCD and its dependencies are new.
+  - Without `--locked`, `zem sync` updates the lock, unless the lock pins `pylink-square` 2.x, which pyOCD excludes
+    (`pylink-square<2`). Resolution then fails, and zem points to `zem sync --update`.
+  - With `--locked`, every older lock fails; regenerate it once with `zem sync --update`.
 
 ## 0.3.1
 

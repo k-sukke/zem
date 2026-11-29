@@ -31,8 +31,8 @@ use crate::process::Runner;
 
 /// Zephyr's requirements installed into project venvs, relative to the zephyr checkout: the
 /// base set, plus run-test for the flash and debug tools west's runners import (pyOCD for
-/// `west flash -r pyocd` and `west rtt`). Build-test, extras and compliance are for Zephyr's
-/// own CI and docs.
+/// `west flash -r pyocd` and `west rtt`). Build-test and compliance are for Zephyr's own CI;
+/// extras holds vendor tools (NXP's spsdk) to add with that vendor's profile.
 pub const REQUIREMENTS: &[&str] = &[
     "scripts/requirements-base.txt",
     "scripts/requirements-run-test.txt",
@@ -297,7 +297,7 @@ fn pin_hint(err: ZemError) -> ZemError {
             status,
             tail,
             advice,
-        } => ZemError::CommandFailed {
+        } if tail.contains(UNSATISFIABLE) => ZemError::CommandFailed {
             command,
             status,
             tail,
@@ -310,6 +310,9 @@ fn pin_hint(err: ZemError) -> ZemError {
         other => other,
     }
 }
+
+/// What uv prints when the requirements and constraints cannot be resolved together.
+const UNSATISFIABLE: &str = "No solution found when resolving dependencies";
 
 pub fn requirements_digest(requirements: &str, packages: &[String]) -> String {
     let mut input = String::from("zem-requirements-v2\0");
@@ -364,6 +367,36 @@ mod tests {
         assert_eq!(build_packages(&cfg), ["cmake", "ninja", "pytest", "ruff"]);
         cfg.install_cmake_ninja = false;
         assert_eq!(build_packages(&cfg), ["pytest", "ruff"]);
+    }
+
+    fn failed(tail: &str, advice: Option<&str>) -> ZemError {
+        ZemError::CommandFailed {
+            command: "uv pip install".into(),
+            status: "exit status: 1".into(),
+            tail: tail.into(),
+            advice: advice.map(String::from),
+        }
+    }
+
+    fn advice(err: ZemError) -> Option<String> {
+        match err {
+            ZemError::CommandFailed { advice, .. } => advice,
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn pin_hint_only_for_resolution_conflicts() {
+        let conflict = "error: No solution found when resolving dependencies:\n  cause: ...";
+        let hint = advice(pin_hint(failed(conflict, Some("full log: x")))).unwrap();
+        assert!(hint.starts_with("zem.lock pins"), "{hint}");
+        assert!(hint.ends_with("; full log: x"), "{hint}");
+        // Network or build failures keep their own advice: re-resolving would not help.
+        let offline = "error: Failed to fetch: `https://pypi.org/simple/pyocd/`";
+        assert_eq!(
+            advice(pin_hint(failed(offline, Some("full log: x")))).as_deref(),
+            Some("full log: x")
+        );
     }
 
     #[test]

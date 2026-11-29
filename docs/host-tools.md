@@ -13,13 +13,23 @@ Python パッケージは、プロジェクトの venv（`~/.zem/venvs/`）に�
 
 | ツール | 用途 | 状態 |
 |---|---|---|
-| esptool | ESP32 の書き込み（`hal_espressif` 同梱版） | 対応済み |
 | pyserial（`miniterm`） | シリアルモニター（`zem run python -m serial.tools.miniterm <port> 115200`） | 対応済み（`requirements-base.txt`） |
 | psutil | `west flash -r uf2` | 対応済み（`requirements-base.txt`） |
 | pyOCD | CMSIS-DAP（Raspberry Pi Debug Probe など）での `west flash -r pyocd`、`west rtt` | `requirements-run-test.txt` を入れるようにして対応。libusb は依存パッケージ（`libusb-package`）が同梱する |
 
+ESP32 の esptool は venv ではなく `hal_espressif` に同梱のものを使う（zem が入れるものはない）。
+
 venv には Zephyr の `requirements-base.txt` と `requirements-run-test.txt` を入れる。
-`requirements.txt`（全部入り）のうち build-test・extras・compliance は Zephyr 自身の CI とドキュメント用なので入れない。
+`requirements.txt`（全部入り）のうち、build-test と compliance は Zephyr 自身の CI 用なので入れない。
+extras には NXP の書き込みに使う `spsdk` / `lpc_checksum` があるので、NXP のプロファイルを足すときに必要な分を入れる。
+
+**注意**: run-test は Zephyr のバージョンが上がると重くなる。upstream の `main` には `opencv-python`・`numpy` などが加わっている。
+重くなりすぎたら、ファイル全体ではなく `pyocd` だけを入れる形に切り替える。
+
+**ボードごとの違い**: pyOCD のランナーがあるかはボード次第。Zephyr v4.2 では、`rpi_pico` にはあるが `rpi_pico2` にはない
+（upstream の `main` で追加済み）。
+`west rtt` を使うには、イメージに RTT が要る。RP2040 / RP2350 では `segger` モジュールがあるときだけ RTT が有効になるので、
+`[modules].features = ["segger"]` と `-DSNIPPET=rtt-console` の両方が要る。
 
 ## 2. zem が取得できる（長期的な課題）
 
@@ -41,9 +51,9 @@ uv や Zephyr SDK と同じく `~/.zem/tools` に取得して管理できる。
 | ツール | 理由 |
 |---|---|
 | SEGGER J-Link | ダウンロード時に利用規約への同意が要り、無断の再配布は禁止。zem が代わりに同意して取得するのは筋が悪い。Windows では USB ドライバも入る |
-| STM32CubeProgrammer | ST のアカウントでのログインとライセンス同意が要る。インストーラがドライバも入れる |
+| STM32CubeProgrammer | ST のサイトでライセンス同意と登録（ログインまたはメールアドレス）が要る（要再確認）。インストーラがドライバも入れる |
 | NXP LinkServer | アカウントとライセンス同意が要る |
-| nrfutil（Nordic） | 無料で直接ダウンロードできるが、独自ライセンスで再配布の条件がはっきりしない。確認できれば §2 に移せる |
+| nrfutil（Nordic） | 無料で直接ダウンロードできるが、独自ライセンスで再配布の条件がはっきりしない。また `nrfutil device` は内部で J-Link を使うので、§2 に移しても J-Link は利用者が入れる必要がある（要再確認） |
 
 ### ツールに関係なく OS 側で要るもの
 
@@ -59,4 +69,4 @@ uv や Zephyr SDK と同じく `~/.zem/tools` に取得して管理できる。
    必要なホストツールが見つかるかを示す。見つからなければ、§2・§3 の入手先と、`-r uf2` のように追加のツールが要らないランナーを案内する。
 2. **strict モードでもツールを通す**: J-Link などのインストール先が strict モードで PATH から外れないようにする（`docs/multi-mcu-progress.md` §6 の 9-5）。
 3. **§2 のツールの取得**: 要望が出てから検討する。
-4. **README** に、ランナーの切り替え（`west flash -r`）、`west rtt`、snippet によるコンソールの切り替えを載せる（済み）。
+4. **README** に、ランナーの切り替え（`west flash -r`）、`west rtt`（`segger` と `rtt-console` が必要）、snippet によるコンソールの切り替えを載せる（済み）。

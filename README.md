@@ -326,12 +326,14 @@ twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module 
 - Arm targets also get Zephyr's CMSIS modules (`cmsis`, and `cmsis_6` from Zephyr v4.1 on).
 - Raspberry Pi boards flash and log the usual Zephyr way, through west:
   - `zem west flash -r uf2` copies `zephyr.uf2` to a board held in BOOTSEL mode and needs no other tools.
-    `zem west flash -r pyocd` and `zem west rtt -r pyocd` work with a CMSIS-DAP probe (such as the Raspberry Pi Debug
-    Probe); pyOCD is in the project venv. The default runner of `rpi_pico` / `rpi_pico2` is OpenOCD, which you
-    install yourself.
+  - On RP2040 boards (`rpi_pico`), `zem west flash -r pyocd` works with a CMSIS-DAP probe such as the Raspberry Pi
+    Debug Probe; pyOCD is in the project venv. Zephyr v4.2 has no pyocd runner for `rpi_pico2` yet.
+  - The default runner of `rpi_pico` / `rpi_pico2` is OpenOCD, which you install yourself.
   - The console is on UART0 (GPIO0/1). Build with `-- -DSNIPPET=cdc-acm-console` to get it on the board's USB
     instead. Open the port with any serial terminal, or with the venv's pyserial:
     `zem run python -m serial.tools.miniterm <port> 115200`.
+  - For RTT logs over the probe instead, add `features = ["segger"]` to `[modules]` and build with
+    `-- -DSNIPPET=rtt-console`, then run `zem west rtt -r pyocd`.
 - `zem init` offers a short list of common boards; any other board name can be typed in.
 
 As noted above, only `esp32_devkitc` and `xiao_esp32c3` have been tested on real hardware.
@@ -381,7 +383,8 @@ Details and the plan are in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progre
    module's `board_root`, custom SoCs (`SOC_ROOT`) and board extensions (`board.yml` with `extend:`) are not read
    by `zem sync` yet.
 2. **Host tools for flashing and debugging.** zem manages the environment and leaves flashing, monitoring and
-   debugging to west. Python-based tools (esptool, pyOCD, pyserial) are in the project venv. Native tools are not set
+   debugging to west. Python-based tools (pyOCD, pyserial) are in the project venv, and ESP32's esptool comes with
+   `hal_espressif`. Native tools are not set
    up or checked yet: OpenOCD, picotool and probe-rs could be fetched by zem later. J-Link, STM32CubeProgrammer and
    similar vendor tools need their own license acceptance, so you install them yourself. The same goes for OS-level
    USB setup (udev rules on Linux, USB drivers on Windows). See [`docs/host-tools.md`](docs/host-tools.md)
