@@ -176,11 +176,6 @@ pub fn symlink_dir(target: &Path, link: &Path) -> io::Result<()> {
     imp::symlink_dir(target, link)
 }
 
-/// Whether project checkouts are shared between workspaces on this OS.
-pub fn shares_checkouts() -> bool {
-    imp::SHARES_CHECKOUTS
-}
-
 /// Copy the file or directory tree `src` to `dst` (which must not exist) as a copy-on-write
 /// clone in one call, where the file system can (APFS on macOS). False when it could not; whatever a
 /// failure left at `dst` is the caller's to remove.
@@ -188,29 +183,23 @@ pub fn clone_tree(src: &Path, dst: &Path) -> bool {
     imp::clone_tree(src, dst)
 }
 
-/// Create a symlink at `link` pointing at `target` (copied as is from another tree).
-/// `to_dir` says whether it points at a directory, which Windows needs to know.
-pub fn copy_symlink(target: &Path, link: &Path, to_dir: bool) -> io::Result<()> {
-    imp::copy_symlink(target, link, to_dir)
+/// Recreate the symlink `src` at `dst`, pointing where `src` points (as is, relative or not).
+/// Windows needs to know whether it is a link to a directory; that comes from `src` itself,
+/// whose target may not resolve where it is copied from.
+pub fn copy_symlink(src: &Path, dst: &Path) -> io::Result<()> {
+    imp::copy_symlink(src, dst)
 }
 
-/// Whether the symlink at `path` (of type `kind`) points at a directory: on Windows, the
-/// kind of link it is (it may dangle where it is copied from), elsewhere its target.
-pub fn is_dir_symlink(kind: &std::fs::FileType, path: &Path) -> bool {
-    imp::is_dir_symlink(kind, path)
+#[cfg(test)]
+pub fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
+    imp::symlink_file(target, link)
 }
 
 /// Identity of a file on disk, the same for all of its hard links (`None` where unknown: on
 /// Windows, stable Rust does not expose the file index).
-pub fn metadata_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
-    imp::metadata_identity(meta)
-}
-
 #[cfg(test)]
 pub fn file_identity(path: &Path) -> Option<(u64, u64)> {
-    std::fs::metadata(path)
-        .ok()
-        .and_then(|m| metadata_identity(&m))
+    imp::file_identity(path)
 }
 
 /// Canonicalize without producing `\\?\` verbatim paths on Windows.
