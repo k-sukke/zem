@@ -239,3 +239,19 @@ CodeRabbit がレビューしないため、#8 から順にセルフレビュー
    ボードの devicetree から必要なモジュールを決める仕組みは、まだない。
 5. **実機**: Raspberry Pi のボードが手元にないため、書き込みと起動は未確認。
 
+## 10. 静的解決の削除（2026-11-29）
+
+ユーザーの判断で、ボード名・修飾子・zem の表から SoC を推測する静的解決（`resolve_static`、`ResolutionSource`、
+`KnownBoard.soc`、`vendor::find_soc` など）を削除した。理由は、他社を増やすほど保守する表が増えるため。
+ボードは `zem sync` の Board ステップで、Zephyr のツリーとプロジェクトの board root から**だけ**解決する。
+
+- `zem init` はボード名を入力のまま書き、既定の CPU クラスタは sync が補う。
+- dry-run と sync 前の doctor は、ターゲットを「sync で解決」と表示する。
+- ボード名の SoC の誤り（`SocNotOnBoard`）と `[target].arch` の不一致は、sync で初めて分かる。
+- 初回の sync は、HAL を足すために `west update` をもう 1 回実行する（追加のみ）。
+  2 回目は、ワークスペースにモジュールが足りないときだけ実行する。
+- プロファイルの `socs` は、ツリーにない情報（Xtensa のツールチェーン、主の CPU クラスタ、twister がないときのアーキテクチャ）だけを持つ。
+- `boards` は init の候補一覧だけに使う。
+
+§1〜§6 の `resolve_static` / `ResolutionSource` についての記述は、当時の記録として残す。
+

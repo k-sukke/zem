@@ -890,4 +890,15 @@ mod tests {
         let t = check(tree.path(), "rpi_pico").unwrap();
         assert_eq!(t.hal_modules, ["hal_rpi_pico", "cmsis"]);
     }
+
+    #[test]
+    fn rejects_a_soc_the_board_does_not_have() {
+        let tree = fixtures::zephyr_tree();
+        match check(tree.path(), "esp32s3_devkitc/esp32/procpu") {
+            Err(BoardError::SocNotOnBoard { soc, available, .. }) => {
+                assert_eq!((soc.as_str(), available.as_str()), ("esp32", "esp32s3"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 }

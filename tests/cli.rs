@@ -135,8 +135,12 @@ fn sync_dry_run_shows_shared_locations() {
         .args(["sync", "--dry-run"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("resolved from the Zephyr tree during sync"))
-        .stdout(predicate::str::contains("the board's HAL (added during sync)"))
+        .stdout(predicate::str::contains(
+            "resolved from the Zephyr tree during sync",
+        ))
+        .stdout(predicate::str::contains(
+            "the board's HAL (added during sync)",
+        ))
         .stdout(predicate::str::contains("zephyr-v4.2.0-"));
     assert!(
         fs::read_dir(sb.zem_home.path()).unwrap().next().is_none(),

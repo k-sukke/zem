@@ -12,7 +12,10 @@ Releases before 0.3.0 are listed on the [GitHub releases page](https://github.co
     had no entry for.
   - `zem sync --dry-run` shows the target as resolved during sync, and the board's HAL as added during sync.
   - The first sync of a project adds the HAL in a second, additive `west update`.
-  - The `zem init` board list is unchanged.
+  - A wrong SoC in the board name (`esp32s3_devkitc/esp32/procpu`) or a `[target].arch` that does not match the
+    board is reported by `zem sync`, at the Board step, instead of already by `zem init`, `--dry-run` or
+    `zem doctor`.
+  - The `zem init` board list offers the same boards, shown by name.
 
 ### Fixed
 

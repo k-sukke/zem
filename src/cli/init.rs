@@ -124,7 +124,7 @@ fn prompt_board(theme: &ColorfulTheme) -> Result<String> {
     let boards: Vec<_> = vendor::known_boards().collect();
     let mut items: Vec<String> = boards
         .iter()
-        .map(|(_, b)| format!("{:<20} {}", b.name, b.description))
+        .map(|b| format!("{:<20} {}", b.name, b.description))
         .collect();
     items.push("Other (type a board name)".to_string());
 
@@ -136,7 +136,7 @@ fn prompt_board(theme: &ColorfulTheme) -> Result<String> {
         .map_err(ZemError::Prompt)?;
 
     match boards.get(choice) {
-        Some((_, board)) => Ok(board.name.to_string()),
+        Some(board) => Ok(board.name.to_string()),
         None => Input::with_theme(theme)
             .with_prompt("Board name")
             .interact_text()

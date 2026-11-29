@@ -149,10 +149,8 @@ pub fn supported() -> String {
         .join(", ")
 }
 
-pub fn known_boards() -> impl Iterator<Item = (&'static VendorProfile, &'static KnownBoard)> {
-    VENDORS
-        .iter()
-        .flat_map(|v| v.boards.iter().map(move |b| (*v, b)))
+pub fn known_boards() -> impl Iterator<Item = &'static KnownBoard> {
+    VENDORS.iter().flat_map(|v| v.boards.iter())
 }
 
 /// Variable-name prefixes of every vendor's SDK. Variables of all vendors are removed, not
@@ -199,7 +197,7 @@ mod tests {
             .flat_map(|v| v.socs)
             .map(|s| s.name)
             .collect();
-        let mut boards: Vec<_> = known_boards().map(|(_, b)| b.name).collect();
+        let mut boards: Vec<_> = known_boards().map(|b| b.name).collect();
         let (n_socs, n_boards) = (socs.len(), boards.len());
         socs.sort_unstable();
         socs.dedup();

@@ -274,7 +274,8 @@ fn run_steps(
         let shown = dir.strip_prefix(&loaded.root).unwrap_or(dir);
         board_detail.push_str(&format!(", custom board in {}", shown.display()));
     }
-    if !modules.is_subset(&plan.modules) {
+    // Only a module the shared workspace lacks needs another (additive) west update.
+    if modules.iter().any(|m| !ws.projects.contains_key(m)) {
         ws = workspace.ensure(&modules, false)?;
         if !ws.added.is_empty() {
             board_detail.push_str(&format!(", added {}", ws.added.join(", ")));
