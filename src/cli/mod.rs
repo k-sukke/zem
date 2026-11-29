@@ -29,7 +29,7 @@ pub enum Command {
     Init(init::InitArgs),
     /// Prepare the Zephyr workspace, Python environment and toolchain
     Sync(sync::SyncArgs),
-    /// Run west (build, flash, espressif monitor, ...) in the project root inside the isolated
+    /// Run west (build, flash, debug, ...) in the project root inside the isolated
     /// environment, configured for this project's board, modules and build directory
     #[command(disable_help_flag = true)]
     West(exec::WestArgs),

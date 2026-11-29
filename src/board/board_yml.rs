@@ -1,5 +1,6 @@
-//! Verify a statically resolved target against the Zephyr tree (HWMv2 `board.yml` and
-//! `soc.yml`), once a workspace exists.
+//! Resolve a board from the Zephyr tree and the project's board roots (HWMv2 `board.yml`,
+//! `soc.yml` and twister metadata), once a workspace exists. Sync resolves what zem.toml says
+//! here; the static guess from the board name only plans the first workspace update.
 
 use std::fs;
 use std::path::{Path, PathBuf};

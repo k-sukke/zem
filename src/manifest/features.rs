@@ -1,18 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::board::ResolvedTarget;
-use crate::config::{Feature, ZemConfig};
-
-/// West project name (in Zephyr's west.yml) providing a feature.
-pub fn module_for(feature: Feature) -> &'static str {
-    match feature {
-        Feature::Mbedtls => "mbedtls",
-        Feature::Lvgl => "lvgl",
-        Feature::Littlefs => "littlefs",
-        Feature::Mcuboot => "mcuboot",
-        Feature::Segger => "segger",
-    }
-}
+use crate::config::ZemConfig;
 
 /// Modules this project builds with; a subset of what the shared workspace contains.
 /// Without a target (board not resolved yet), only the modules the config names.
@@ -25,7 +14,8 @@ pub fn project_modules(config: &ZemConfig, target: Option<&ResolvedTarget>) -> B
                 .modules
                 .features
                 .iter()
-                .map(|f| module_for(*f).to_string()),
+                // Each feature is named after the west project that provides it.
+                .map(|f| f.as_str().to_string()),
         )
         .chain(config.modules.extra.iter().cloned())
         .collect()
