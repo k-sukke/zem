@@ -5,6 +5,9 @@
 
 ---
 
+> **2026-11-29 追記**: プロジェクトの west.yml を使う設計に作り替え中（[west-yml-design.md](west-yml-design.md)、PR #24〜#28、未マージ）。
+> `[modules]`、`[target].board_roots`、HAL の自動追加はなくなり、モジュールの `board_root` に対応した。以下の記述は v0.3.x 時点のもの。
+
 ## 1. 現在地（v0.3.0 リリース時点）
 
 **他社 MCU を足すための土台は整った。** readiness.md の S1〜S3・S4a・S6〜S8-1 を #8〜#13 で実装し、すべて `main` にマージ済み。

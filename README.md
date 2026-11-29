@@ -66,7 +66,7 @@ zem tries to solve these with the following principles:
 - Rust 1.89+ to build zem
 
 zem downloads the uv it uses (pinned, checked against its SHA-256) and lets uv provide Python, so neither a host uv nor a host Python is needed.
-cmake and ninja are installed into the project venv by default (`[python].install_cmake_ninja`). `dtc` is recommended.
+cmake and ninja are installed into the project venv by default (`[python].build_tools = "venv"`). `dtc` is recommended.
 Run `zem doctor` to see what is missing.
 
 On Windows, also enable long paths (Zephyr module and build paths exceed 260 characters) from an administrator
@@ -196,7 +196,8 @@ Sync runs eight steps. When nothing has changed, subsequent runs finish in about
 
 zem never edits `west.yml`. If the board usually needs a module that west.yml does not import (its HAL), sync warns
 and tells you what to add. Listing a module in `[blobs].accept` accepts its blob licenses; blobs of other modules
-are not fetched. On failure, zem shows which step failed and where the log is.
+are not fetched: sync warns when the board's blob module is in the workspace but not accepted, and fails when
+`[blobs].accept` names a module without blobs. On failure, zem shows which step failed and where the log is.
 Use `-v` / `--verbose` to see west and uv output directly.
 
 ### 3. Build, flash, monitor
@@ -307,11 +308,15 @@ way. `zem shell` and `activate.bat` do not need any of this.
 Serial ports are `COM` names there, e.g. `zem west flash --esp-device COM3`. Leave `west espressif monitor` with
 Ctrl+]: on Windows, Ctrl+C reaches the monitor as an interrupt, which it forwards to the device instead of exiting.
 
+> **Upgrading from zem 0.3:** `zem.toml`, `zem.lock` and `.zem/state.json` from 0.3 are not read. Run
+> `zem init --force --board <board>`, which replaces `zem.toml` and writes a `west.yml` unless one exists, then
+> `zem sync`. Copy settings such as `[env]` or `[build].cmake_args` from the old `zem.toml` by hand.
+
 ## Commands
 
 | Command | Description |
 |---|---|
-| `zem init [--board B] [--zephyr-version REV] [--offline]` | Create `zem.toml`, `west.yml` (unless one exists) and a hello world app |
+| `zem init [--board B] [--zephyr-version REV] [--offline] [--name N] [--force] [-y]` | Create `zem.toml`, `west.yml` (unless one exists) and a hello world app; `--force` replaces `zem.toml` only |
 | `zem sync [--dry-run] [--locked] [--update] [-v]` | Prepare the environment |
 | `zem west <args...>` | Run west in the project root (`build`, `flash`, `espressif monitor`, ...) |
 | `zem run <cmd...>` | Run any command in the isolated environment |
@@ -346,12 +351,12 @@ The project's `.zem/` holds only lightweight files and is git-ignored.
 ├── venvs/        # project Python environments (built once, never modified)
 ├── sdk/          # Zephyr SDK (only the toolchains you need)
 ├── python/       # Python interpreters managed by uv
-└── cache/        # downloads, uv / git / ccache caches
+└── cache/        # downloads, uv / git / ccache caches, Zephyr board metadata for `zem init`
 ```
 
 ```sh
 zem cache list        # what uses how much space, and which projects use it
-zem cache gc          # remove anything no project uses
+zem cache gc          # remove anything no project uses (including the board metadata `zem init` fetched)
 ```
 
 Deleting `~/.zem` removes everything zem has created.

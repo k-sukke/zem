@@ -23,7 +23,7 @@ const SYNCED_FOLDER_MARKERS: &[&str] = &["mobile documents", "onedrive", "dropbo
 
 pub fn collect(cwd: &Path) -> Report {
     let project = config::load(cwd);
-    let install_cmake_ninja = project
+    let venv_build_tools = project
         .as_ref()
         .map(|p| p.config.python.build_tools == crate::config::BuildTools::Venv)
         .unwrap_or(true);
@@ -33,7 +33,7 @@ pub fn collect(cwd: &Path) -> Report {
         sections: vec![
             ("Host", host_checks()),
             ("Required tools", required_tool_checks(home.as_ref())),
-            ("Build tools", build_tool_checks(install_cmake_ninja)),
+            ("Build tools", build_tool_checks(venv_build_tools)),
             ("Environment", environment_checks()),
             ("Project", project_checks(project)),
             ("Flash", flash_checks(cwd)),
@@ -171,9 +171,9 @@ fn required_tool_checks(home: Option<&ZemHome>) -> Vec<Check> {
     vec![git, uv]
 }
 
-fn build_tool_checks(install_cmake_ninja: bool) -> Vec<Check> {
+fn build_tool_checks(venv_build_tools: bool) -> Vec<Check> {
     let mut checks = Vec::new();
-    if install_cmake_ninja {
+    if venv_build_tools {
         checks.push(Check::new(
             Status::Info,
             "cmake, ninja",
@@ -191,7 +191,7 @@ fn build_tool_checks(install_cmake_ninja: bool) -> Vec<Check> {
                 None => missing(
                     Status::Fail,
                     &spec,
-                    "not found (required because [python].install_cmake_ninja = false)",
+                    "not found (required because [python].build_tools = \"host\")",
                 ),
             };
             checks.push(check);
@@ -325,6 +325,13 @@ fn project_checks(project: crate::Result<LoadedConfig>) -> Vec<Check> {
                     .hint(Some("run `zem init` in your project directory")),
             ];
         }
+        Err(crate::ZemError::ManifestNotFound(_)) => {
+            return vec![
+                Check::new(Status::Fail, "west.yml", "not found next to zem.toml").hint(Some(
+                    "zem takes the project's sources from west.yml: write one at the project root (the README shows a minimal one)",
+                )),
+            ];
+        }
         Err(err) => return vec![Check::new(Status::Fail, "zem.toml", err.to_string())],
     };
 
@@ -362,6 +369,21 @@ fn project_checks(project: crate::Result<LoadedConfig>) -> Vec<Check> {
                 ),
                 None => (plan.board.clone(), None),
             };
+            let zephyr = plan
+                .manifest
+                .projects()
+                .iter()
+                .find(|p| p.name == crate::manifest::ZEPHYR_PROJECT)
+                .map(|p| format!("zephyr {}", p.revision))
+                .unwrap_or_else(|| "zephyr from an imported manifest".to_string());
+            checks.push(Check::new(
+                Status::Ok,
+                "west.yml",
+                match plan.manifest.projects().len() {
+                    1 => format!("{zephyr}, 1 project listed"),
+                    n => format!("{zephyr}, {n} projects listed"),
+                },
+            ));
             checks.push(Check::new(Status::Ok, "board", board));
             checks.push(match target {
                 Some(target) => Check::new(Status::Ok, "target", target),
@@ -375,6 +397,9 @@ fn project_checks(project: crate::Result<LoadedConfig>) -> Vec<Check> {
                 checks.push(Check::new(Status::Warn, "config", warning.clone()));
             }
             checks.push(sync_check(&plan, &loaded, &home));
+        }
+        Err(err @ crate::ZemError::ManifestInvalid { .. }) => {
+            checks.push(Check::new(Status::Fail, "west.yml", err.to_string()))
         }
         Err(err) => checks.push(Check::new(Status::Fail, "config", err.to_string())),
     }

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use super::{StagedDir, lock};
+use super::{FileLock, StagedDir, lock};
 use crate::config::{RevisionKind, classify_revision};
 use crate::env::EnvBuilder;
 use crate::error::{Result, ZemError};
@@ -21,8 +21,8 @@ const PATTERNS: &[&str] = &[
     "/soc/**/*.yaml",
 ];
 
-/// Marks a complete index; written last.
-const COMPLETE: &str = ".zem-index-complete";
+/// Marks a complete index; written last. Holds the URL and revision, for `zem cache list`.
+pub const COMPLETE: &str = ".zem-index-complete";
 
 pub fn dir(home: &ZemHome, url: &str, revision: &str) -> PathBuf {
     let digest = sha256_hex(
@@ -36,24 +36,25 @@ pub fn dir(home: &ZemHome, url: &str, revision: &str) -> PathBuf {
     home.zephyr_index_dir().join(&digest[..16])
 }
 
-/// The index for `revision` (a branch, tag or commit) of Zephyr at `url`, fetched on first use.
+/// The index for `revision` (a branch, tag or commit) of Zephyr at `url`, fetched on first use,
+/// with the lock that keeps `zem cache gc` (and another init) away while the caller reads it.
 pub fn ensure(
     home: &ZemHome,
     env: &EnvBuilder,
     runner: &Runner,
     url: &str,
     revision: &str,
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, FileLock)> {
     let dest = dir(home, url, revision);
     let name = dest
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let _lock = lock(home, &format!("zephyr-index-{name}"))?;
+    let held = lock(home, &format!("zephyr-index-{name}"))?;
     // A branch moves, so its index is fetched again; tags and commits are reused.
     let fixed = !matches!(classify_revision(revision), RevisionKind::Branch);
     if fixed && dest.join(COMPLETE).is_file() {
-        return Ok(dest);
+        return Ok((dest, held));
     }
     let staged = StagedDir::new_in(&home.zephyr_index_dir())?;
     let repo = staged.path().join("zephyr");
@@ -78,10 +79,14 @@ pub fn ensure(
     sparse.extend(PATTERNS);
     git(&sparse)?;
     git(&["checkout", "-q", "--detach", "FETCH_HEAD"])?;
-    std::fs::write(repo.join(COMPLETE), b"").map_err(ZemError::io(&repo))?;
+    std::fs::write(
+        repo.join(COMPLETE),
+        format!("{} {}\n", url.trim(), revision.trim()),
+    )
+    .map_err(ZemError::io(&repo))?;
     if dest.exists() {
         crate::store::gc::discard(home, &dest)?;
     }
     std::fs::rename(&repo, &dest).map_err(ZemError::io(&dest))?;
-    Ok(dest)
+    Ok((dest, held))
 }

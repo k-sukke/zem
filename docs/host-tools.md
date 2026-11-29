@@ -29,7 +29,7 @@ extras には NXP の書き込みに使う `spsdk` / `lpc_checksum` があるの
 **ボードごとの違い**: pyOCD のランナーがあるかはボード次第。Zephyr v4.2 では、`rpi_pico` にはあるが `rpi_pico2` にはない
 （upstream の `main` で追加済み）。
 `west rtt` を使うには、イメージに RTT が要る。RP2040 / RP2350 では `segger` モジュールがあるときだけ RTT が有効になるので、
-`[modules].features = ["segger"]` と `-DSNIPPET=rtt-console` の両方が要る。
+west.yml の `name-allowlist` への `segger` の追加と `-DSNIPPET=rtt-console` の両方が要る。
 
 ## 2. zem が取得できる（長期的な課題）
 
