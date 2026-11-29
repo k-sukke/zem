@@ -67,7 +67,7 @@ pub fn shell(ctx: &Context, args: ShellArgs) -> Result<ExitCode> {
         .unwrap_or_else(platform::fallback_shell);
     let exe = std::env::current_exe().map_err(ZemError::io("zem"))?;
     let root = session.project.root();
-    let name = &session.config().project.name;
+    let name = session.project.name();
     let prompt = format!("(zem:{name}) ");
     let rc_dir = session.project.state_dir().join("shell");
 

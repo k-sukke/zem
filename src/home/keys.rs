@@ -3,6 +3,8 @@
 //! Directory names must stay identical across OSes and zem releases, otherwise existing
 //! caches are silently orphaned. Changing the hashing scheme requires bumping the domain tag.
 
+use std::collections::BTreeMap;
+
 use sha2::{Digest, Sha256};
 
 const HASH_LEN: usize = 8;
@@ -52,77 +54,69 @@ pub fn normalize_git_url(url: &str) -> String {
     url.strip_suffix(".git").unwrap_or(url).to_string()
 }
 
+/// A shared workspace holds exactly one resolved manifest: projects share it only when their
+/// pinned manifests are the same.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WorkspaceKey {
-    url: String,
-    revision: String,
+    digest: String,
 }
 
 impl WorkspaceKey {
-    pub fn new(url: &str, revision: &str) -> Self {
-        WorkspaceKey {
-            url: normalize_git_url(url),
-            revision: revision.trim().to_string(),
-        }
-    }
-
-    pub fn url(&self) -> &str {
-        &self.url
-    }
-
-    pub fn revision(&self) -> &str {
-        &self.revision
+    /// `manifest` is the canonical pinned manifest; `overrides` are commits from zem.lock that
+    /// replace those of imported projects (name → commit).
+    pub fn new(manifest: &str, overrides: &BTreeMap<String, String>) -> Self {
+        let overrides: Vec<String> = overrides.iter().map(|(n, c)| format!("{n}={c}")).collect();
+        let mut digest = sha256_hex(
+            format!("zem-workspace-v2\0{manifest}\0{}", overrides.join("\n")).as_bytes(),
+        );
+        digest.truncate(WORKSPACE_HASH_LEN);
+        WorkspaceKey { digest }
     }
 
     pub fn dir_name(&self) -> String {
-        format!(
-            "zephyr-{}-{}",
-            slug(&self.revision, 16),
-            short_hash("zem-workspace-v1", &[&self.url, &self.revision])
-        )
+        format!("ws-{}", self.digest)
     }
 }
 
-/// Project venv: one per Zephyr workspace and Python setup. Locked projects with a different
-/// package set get a sibling directory (see `store::venv::select_project`).
+const WORKSPACE_HASH_LEN: usize = 16;
+
+/// Project venv: one per workspace, Python version, build-tool setting and the content of
+/// the project's own requirements files. Locked projects with a different package set get a
+/// sibling directory (see `store::venv::select_project`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct VenvKey {
-    workspace: WorkspaceKey,
+    workspace: String,
     python: String,
-    extra_requirements: Vec<String>,
-    install_cmake_ninja: bool,
+    build_tools: String,
+    requirements: String,
 }
 
 impl VenvKey {
     pub fn new(
-        workspace: WorkspaceKey,
+        workspace: &WorkspaceKey,
         python: &str,
-        extra_requirements: &[String],
-        install_cmake_ninja: bool,
+        build_tools: crate::config::BuildTools,
+        requirements_sha256: &str,
     ) -> Self {
-        let extra = crate::config::normalize_requirements(extra_requirements);
         VenvKey {
-            workspace,
+            workspace: workspace.dir_name(),
             python: python.trim().to_string(),
-            extra_requirements: extra,
-            install_cmake_ninja,
+            build_tools: build_tools.as_str().to_string(),
+            requirements: requirements_sha256.to_string(),
         }
     }
 
     pub fn dir_name(&self) -> String {
-        let extra = self.extra_requirements.join("\n");
-        let build_tools = if self.install_cmake_ninja { "1" } else { "0" };
         format!(
             "py{}-{}",
             slug(&self.python, 8),
             short_hash(
-                "zem-venv-v1",
+                "zem-venv-v2",
                 &[
-                    &self.workspace.url,
-                    &self.workspace.revision,
+                    &self.workspace,
                     &self.python,
-                    &extra,
-                    build_tools
+                    &self.build_tools,
+                    &self.requirements
                 ],
             )
         )
@@ -139,7 +133,9 @@ pub struct WestVenvKey {
 
 impl WestVenvKey {
     pub fn new(python: &str, packages: &[String]) -> Self {
-        let packages = crate::config::normalize_requirements(packages);
+        let mut packages: Vec<String> = packages.iter().map(|p| p.trim().to_string()).collect();
+        packages.sort();
+        packages.dedup();
         WestVenvKey {
             python: python.trim().to_string(),
             packages,
@@ -162,53 +158,37 @@ impl WestVenvKey {
 mod tests {
     use super::*;
 
-    const URL: &str = "https://github.com/zephyrproject-rtos/zephyr";
+    fn key(manifest: &str) -> WorkspaceKey {
+        WorkspaceKey::new(manifest, &BTreeMap::new())
+    }
 
     #[test]
     fn workspace_key_is_stable() {
-        let key = WorkspaceKey::new(URL, "v4.2.0");
-        insta::assert_snapshot!(key.dir_name(), @"zephyr-v4.2.0-84fcfa2f");
+        insta::assert_snapshot!(key("{}").dir_name(), @"ws-0001195f0390daa0");
     }
 
     #[test]
-    fn workspace_key_ignores_url_cosmetics() {
-        let a = WorkspaceKey::new(URL, "v4.2.0");
-        let b = WorkspaceKey::new(&format!(" {URL}.git/ "), " v4.2.0 ");
-        assert_eq!(a.dir_name(), b.dir_name());
+    fn workspace_key_depends_on_manifest_and_overrides() {
+        let a = key(r#"{"manifest":1}"#);
+        assert_ne!(a, key(r#"{"manifest":2}"#));
+        let overrides = BTreeMap::from([("hal".to_string(), "a".repeat(40))]);
+        assert_ne!(a, WorkspaceKey::new(r#"{"manifest":1}"#, &overrides));
     }
 
     #[test]
-    fn workspace_key_depends_on_revision_and_url() {
-        let a = WorkspaceKey::new(URL, "v4.2.0");
-        assert_ne!(a.dir_name(), WorkspaceKey::new(URL, "v4.1.0").dir_name());
-        assert_ne!(
-            a.dir_name(),
-            WorkspaceKey::new("https://example.com/fork/zephyr", "v4.2.0").dir_name()
-        );
-    }
-
-    #[test]
-    fn sha_revisions_are_shortened() {
-        let key = WorkspaceKey::new(URL, &"0123456789abcdef".repeat(2));
-        assert!(key.dir_name().starts_with("zephyr-0123456789abcdef-"));
-        assert!(key.dir_name().len() <= 40);
-    }
-
-    #[test]
-    fn venv_key_is_order_insensitive() {
-        let ws = WorkspaceKey::new(URL, "v4.2.0");
-        let a = VenvKey::new(ws.clone(), "3.12", &["b".into(), "a".into()], true);
-        let b = VenvKey::new(
-            ws.clone(),
-            "3.12",
-            &["a".into(), "b".into(), "a".into()],
-            true,
-        );
-        assert_eq!(a.dir_name(), b.dir_name());
-        assert_ne!(
-            a.dir_name(),
-            VenvKey::new(ws, "3.12", &["a".into(), "b".into()], false).dir_name()
-        );
+    fn venv_key_depends_on_every_input() {
+        use crate::config::BuildTools;
+        let ws = key("{}");
+        let a = VenvKey::new(&ws, "3.12", BuildTools::Venv, "r");
         assert!(a.dir_name().starts_with("py3.12-"));
+        assert_eq!(a, VenvKey::new(&ws, " 3.12 ", BuildTools::Venv, "r"));
+        for other in [
+            VenvKey::new(&key("x"), "3.12", BuildTools::Venv, "r"),
+            VenvKey::new(&ws, "3.13", BuildTools::Venv, "r"),
+            VenvKey::new(&ws, "3.12", BuildTools::Host, "r"),
+            VenvKey::new(&ws, "3.12", BuildTools::Venv, "s"),
+        ] {
+            assert_ne!(a.dir_name(), other.dir_name());
+        }
     }
 }

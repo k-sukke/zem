@@ -135,14 +135,29 @@ pub enum ZemError {
         asset: String,
     },
 
-    #[error("module `{module}` does not exist in Zephyr {revision}'s west.yml")]
+    #[error("west.yml not found next to {}", .0.display())]
     #[diagnostic(
-        code(zem::modules::unknown),
+        code(zem::manifest::not_found),
         help(
-            "check [modules].features / [modules].extra against zephyr/west.yml for this release"
+            "zem uses the project's own west.yml for its sources; `zem init` writes a minimal one"
         )
     )]
-    ModuleNotInManifest { module: String, revision: String },
+    ManifestNotFound(PathBuf),
+
+    #[error("{}: {message}", path.display())]
+    #[diagnostic(code(zem::manifest::invalid), help("{help}"))]
+    ManifestInvalid {
+        path: PathBuf,
+        message: String,
+        help: String,
+    },
+
+    #[error("[blobs].accept names `{module}`, {reason}")]
+    #[diagnostic(
+        code(zem::blobs::unknown),
+        help("[blobs].accept lists west projects of west.yml whose zephyr/module.yml has blobs")
+    )]
+    BlobModule { module: String, reason: String },
 
     #[error("the environment is not ready: {reason}")]
     #[diagnostic(code(zem::not_synced), help("run `zem sync`"))]
@@ -217,12 +232,25 @@ pub enum ZemError {
     )]
     LockInvalid { path: PathBuf, message: String },
 
-    #[error("could not resolve Zephyr revision `{revision}` at {url}")]
+    #[error("could not resolve revision `{revision}` of {project} at {url}")]
     #[diagnostic(
-        code(zem::lock::resolve),
-        help("check that the branch exists and the network is reachable")
+        code(zem::manifest::resolve),
+        help(
+            "check that the branch or tag exists, that the network is reachable and that git can authenticate to the URL"
+        )
     )]
-    ResolveRevision { url: String, revision: String },
+    ResolveRevision {
+        project: String,
+        url: String,
+        revision: String,
+    },
+
+    #[error("`west {0}` is managed by zem")]
+    #[diagnostic(
+        code(zem::west::managed),
+        help("edit west.yml and run `zem sync` (or `zem sync --update` to move branches forward)")
+    )]
+    WestManaged(String),
 
     #[error("interactive prompt failed")]
     #[diagnostic(code(zem::prompt))]
@@ -235,6 +263,8 @@ pub enum ZemError {
 pub struct ConfigParseError {
     pub path: PathBuf,
     pub message: String,
+    #[help]
+    pub help: Option<String>,
     #[source_code]
     pub src: NamedSource<String>,
     #[label("{message}")]

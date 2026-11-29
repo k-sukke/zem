@@ -2,29 +2,15 @@
 source: src/config/template.rs
 expression: text
 ---
-# zem project manifest. Run `zem sync` after editing this file.
-schema = 1
-
-[project]
-name = "blinky"
-
-[zephyr]
-# Zephyr release tag (v4.0 or later) or a full commit SHA.
-version = "v4.2.0"
+# zem settings. Sources (Zephyr and modules) are in west.yml.
+# Run `zem sync` after editing either file.
 
 [target]
 board = "esp32s3_devkitc/esp32s3/procpu"
 
-[modules]
-# Optional features: mbedtls, lvgl, littlefs, mcuboot, segger.
-# The target's HAL module (e.g. hal_espressif) is added automatically.
-features = ["mbedtls"]
-# Additional west project names from Zephyr's west.yml.
-extra = []
-
 [blobs]
-# Set to true to accept the vendor's binary blob licenses non-interactively.
-accept_licenses = false
+# Modules whose binary blob licenses you accept; only their blobs are fetched.
+accept = ["hal_espressif"]
 
 [python]
 version = "3.12"

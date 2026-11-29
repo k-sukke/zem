@@ -11,6 +11,7 @@ pub mod sdk;
 pub mod uv;
 pub mod venv;
 pub mod workspace;
+pub mod zephyr_index;
 
 use std::path::{Path, PathBuf};
 

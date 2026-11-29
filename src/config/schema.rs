@@ -1,24 +1,17 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::board::Arch;
-
-pub const DEFAULT_ZEPHYR_URL: &str = "https://github.com/zephyrproject-rtos/zephyr";
 pub const DEFAULT_PYTHON_VERSION: &str = "3.12";
 
+/// What west.yml cannot say: the target, blob licenses and the host-side environment.
+/// Sources (Zephyr, modules, forks) live in the project's west.yml.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZemConfig {
-    pub schema: u32,
-    pub project: Project,
-    pub zephyr: Zephyr,
     pub target: Target,
-    #[serde(default)]
-    pub modules: Modules,
     #[serde(default)]
     pub blobs: Blobs,
     #[serde(default)]
@@ -33,104 +26,23 @@ pub struct ZemConfig {
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Project {
-    pub name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Zephyr {
-    pub version: String,
-    #[serde(default = "default_zephyr_url")]
-    pub url: String,
-}
-
-fn default_zephyr_url() -> String {
-    DEFAULT_ZEPHYR_URL.to_string()
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Target {
     pub board: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub arch: Option<Arch>,
-    /// Extra board roots (directories holding `boards/`), relative to zem.toml. The project
-    /// directory is one already when its `boards/` defines a board.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub board_roots: Vec<RelPath>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct Modules {
-    pub features: Vec<Feature>,
-    pub extra: Vec<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Feature {
-    Mbedtls,
-    Lvgl,
-    Littlefs,
-    Mcuboot,
-    Segger,
-}
-
-impl Feature {
-    pub const ALL: [Feature; 5] = [
-        Feature::Mbedtls,
-        Feature::Lvgl,
-        Feature::Littlefs,
-        Feature::Mcuboot,
-        Feature::Segger,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Feature::Mbedtls => "mbedtls",
-            Feature::Lvgl => "lvgl",
-            Feature::Littlefs => "littlefs",
-            Feature::Mcuboot => "mcuboot",
-            Feature::Segger => "segger",
-        }
-    }
-}
-
-impl fmt::Display for Feature {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for Feature {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Feature::ALL
-            .into_iter()
-            .find(|f| f.as_str() == s)
-            .ok_or_else(|| {
-                let known: Vec<_> = Feature::ALL.iter().map(|f| f.as_str()).collect();
-                format!(
-                    "unknown feature `{s}` (expected one of: {})",
-                    known.join(", ")
-                )
-            })
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Blobs {
-    pub accept_licenses: bool,
+    /// Modules whose blob licenses the project accepts; only their blobs are fetched.
+    pub accept: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Sdk {
     pub version: SdkVersion,
+    /// Installed on top of the toolchains the board needs.
+    pub toolchains: Vec<String>,
 }
 
 /// `"auto"` follows the `SDK_VERSION` file of the selected Zephyr revision.
@@ -168,17 +80,37 @@ impl From<SdkVersion> for String {
 #[serde(deny_unknown_fields, default)]
 pub struct Python {
     pub version: String,
-    /// Install cmake and ninja into the venv, so the host does not need them.
-    pub install_cmake_ninja: bool,
-    pub extra_requirements: Vec<String>,
+    /// The project's own requirements files, relative to zem.toml.
+    pub requirements: Vec<RelPath>,
+    pub build_tools: BuildTools,
 }
 
 impl Default for Python {
     fn default() -> Self {
         Python {
             version: DEFAULT_PYTHON_VERSION.to_string(),
-            install_cmake_ninja: true,
-            extra_requirements: Vec::new(),
+            requirements: Vec::new(),
+            build_tools: BuildTools::Venv,
+        }
+    }
+}
+
+/// Where cmake and ninja come from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BuildTools {
+    /// Installed into the project venv, so the host does not need them.
+    #[default]
+    Venv,
+    /// Taken from the host's PATH.
+    Host,
+}
+
+impl BuildTools {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BuildTools::Venv => "venv",
+            BuildTools::Host => "host",
         }
     }
 }
@@ -216,14 +148,6 @@ pub enum Isolation {
     Denylist,
     /// Keep only a small per-OS allowlist, PATH and `[env].passthrough`.
     Strict,
-}
-
-/// Requirement strings as zem compares and hashes them: trimmed, sorted, without duplicates.
-pub fn normalize_requirements(requirements: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = requirements.iter().map(|r| r.trim().to_string()).collect();
-    out.sort();
-    out.dedup();
-    out
 }
 
 /// A relative path stored with `/` separators so the same zem.toml works on every OS.
@@ -322,17 +246,6 @@ mod tests {
         assert_eq!(
             SdkVersion::from("v0.17.4".to_string()),
             SdkVersion::Exact("0.17.4".into())
-        );
-    }
-
-    #[test]
-    fn feature_from_str() {
-        assert_eq!("mbedtls".parse::<Feature>(), Ok(Feature::Mbedtls));
-        assert!(
-            "openthread"
-                .parse::<Feature>()
-                .unwrap_err()
-                .contains("expected one of")
         );
     }
 }

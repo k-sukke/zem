@@ -1,54 +1,63 @@
+//! Shared west workspaces, one per resolved manifest.
+//!
+//! A workspace is created from a pinned copy of the project's west.yml and, once fetched, its
+//! manifest is replaced with the frozen one (`west manifest --freeze`): every project at a
+//! commit, imports expanded. After that a workspace never changes, so projects whose pinned
+//! manifests are the same can share it safely.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::{MARKER_SCHEMA, read_marker, write_marker};
-use crate::config::classify_revision;
 use crate::env::EnvBuilder;
 use crate::error::{Result, ZemError};
 use crate::fsutil;
-use crate::home::WorkspaceKey;
-use crate::manifest::{MANIFEST_DIR, WestManifest, render_west_yml};
+use crate::manifest::{MANIFEST_DIR, ZEPHYR_PROJECT};
 use crate::platform;
 use crate::process::Runner;
 
-/// Workspaces are shared between projects: the revision never changes and modules are only
-/// ever added, so a sync for one project cannot break another project's build.
+const WEST_YML: &str = "west.yml";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceMarker {
     pub schema: u32,
-    pub url: String,
-    pub revision: String,
-    pub modules: BTreeSet<String>,
+    /// Directory name, which is the key of the manifest it holds.
+    pub key: String,
     #[serde(default)]
     pub blobs_fetched: BTreeSet<String>,
 }
 
 pub struct WorkspaceStore<'a> {
     pub dir: &'a Path,
-    pub key: &'a WorkspaceKey,
     pub west: &'a Path,
     pub env: &'a EnvBuilder,
     pub runner: &'a Runner,
 }
 
+/// One project of a fetched workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceProject {
+    pub url: String,
+    pub commit: String,
+    pub path: PathBuf,
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkspaceState {
     pub zephyr_base: PathBuf,
-    /// Canonical paths of every project in the workspace, keyed by west project name.
-    pub projects: BTreeMap<String, PathBuf>,
-    pub added: Vec<String>,
-    pub updated: bool,
+    /// Every active project but the manifest itself, keyed by west project name.
+    pub projects: BTreeMap<String, WorkspaceProject>,
+    pub created: bool,
 }
 
-pub fn merged_modules(
-    marker: Option<&WorkspaceMarker>,
-    requested: &BTreeSet<String>,
-) -> BTreeSet<String> {
-    marker
-        .map(|m| m.modules.union(requested).cloned().collect())
-        .unwrap_or_else(|| requested.clone())
+/// How a missing workspace gets its manifest.
+pub enum Source<'a> {
+    /// A pinned manifest that may still import others; frozen once fetched.
+    Pinned(&'a str),
+    /// An already frozen manifest, used as is.
+    Frozen(&'a str),
 }
 
 impl WorkspaceStore<'_> {
@@ -58,130 +67,132 @@ impl WorkspaceStore<'_> {
         cmd
     }
 
-    fn marker(&self) -> Result<Option<WorkspaceMarker>> {
-        let Some(marker) =
-            read_marker::<WorkspaceMarker>(self.dir).filter(|m| m.schema == MARKER_SCHEMA)
-        else {
-            return Ok(None);
-        };
-        if marker.url != self.key.url() || marker.revision != self.key.revision() {
-            return Err(ZemError::CorruptState {
-                path: super::marker_path(self.dir),
-                message: format!(
-                    "workspace belongs to {} @ {}, expected {} @ {}",
-                    marker.url,
-                    marker.revision,
-                    self.key.url(),
-                    self.key.revision()
-                ),
-            });
-        }
-        Ok(Some(marker))
+    fn key(&self) -> String {
+        self.dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
     }
 
-    /// Callers must hold the workspace lock.
-    pub fn ensure(
-        &self,
-        requested: &BTreeSet<String>,
-        force_update: bool,
-    ) -> Result<WorkspaceState> {
-        let previous = self.marker()?;
-        let modules = merged_modules(previous.as_ref(), requested);
-        let added: Vec<String> = match &previous {
-            Some(m) => modules.difference(&m.modules).cloned().collect(),
-            None => modules.iter().cloned().collect(),
-        };
-        let zephyr_dir = self.dir.join("zephyr");
-        let needs_update =
-            force_update || previous.is_none() || !added.is_empty() || !zephyr_dir.is_dir();
+    fn marker(&self) -> Option<WorkspaceMarker> {
+        read_marker::<WorkspaceMarker>(self.dir)
+            .filter(|m| m.schema == MARKER_SCHEMA && m.key == self.key())
+    }
 
-        if needs_update {
-            let manifest_dir = self.dir.join(MANIFEST_DIR);
-            let text = render_west_yml(&WestManifest {
-                zephyr_url: self.key.url(),
-                revision: self.key.revision(),
-                shallow: matches!(
-                    classify_revision(self.key.revision()),
-                    crate::config::RevisionKind::Release { .. }
-                ),
-                modules: &modules,
-            });
-            fsutil::atomic_write(&manifest_dir.join("west.yml"), text.as_bytes())?;
+    pub fn manifest_path(&self) -> PathBuf {
+        self.dir.join(MANIFEST_DIR).join(WEST_YML)
+    }
 
+    /// The workspace's manifest as west reads it (frozen once the workspace is complete).
+    pub fn manifest_text(&self) -> Result<String> {
+        let path = self.manifest_path();
+        std::fs::read_to_string(&path).map_err(ZemError::io(&path))
+    }
+
+    /// Callers must hold the workspace lock. An existing workspace is only updated again with
+    /// `force_update` (to repair its checkouts); its manifest never changes.
+    pub fn ensure(&self, source: Source<'_>, force_update: bool) -> Result<WorkspaceState> {
+        let previous = self.marker();
+        let created = previous.is_none();
+        if created {
+            let (text, freeze) = match source {
+                Source::Pinned(text) => (text, true),
+                Source::Frozen(text) => (text, false),
+            };
+            fsutil::atomic_write(&self.manifest_path(), text.as_bytes())?;
             if !self.dir.join(".west").join("config").is_file() {
                 let mut cmd = self.west();
-                cmd.args(["init", "-l"]).arg(&manifest_dir);
+                cmd.args(["init", "-l"]).arg(self.dir.join(MANIFEST_DIR));
                 self.runner.run(&mut cmd)?;
             }
-            // Named updates are refused for imported projects, so always update everything;
-            // projects that are already at their pinned revision are skipped quickly.
-            let mut cmd = self.west();
-            cmd.args(["update", "--narrow", "-o=--depth=1"]);
-            self.runner.run(&mut cmd)?;
+            self.update()?;
+            if freeze {
+                let mut cmd = self.west();
+                cmd.args(["manifest", "--freeze", "--active-only"]);
+                let frozen = self.runner.output(&mut cmd)?;
+                fsutil::atomic_write(&self.manifest_path(), frozen.as_bytes())?;
+            }
+        } else if force_update {
+            self.update()?;
         }
 
-        let projects = self.list_projects()?;
-        if let Some(missing) = requested.iter().find(|m| !projects.contains_key(*m)) {
-            return Err(ZemError::ModuleNotInManifest {
-                module: missing.clone(),
-                revision: self.key.revision().to_string(),
-            });
-        }
-        let zephyr_base = projects
-            .get("zephyr")
-            .cloned()
-            .unwrap_or_else(|| platform::canonicalize_lenient(&zephyr_dir));
-
+        let state = self.read_state(created)?;
         write_marker(
             self.dir,
             &WorkspaceMarker {
                 schema: MARKER_SCHEMA,
-                url: self.key.url().to_string(),
-                revision: self.key.revision().to_string(),
-                modules,
+                key: self.key(),
                 blobs_fetched: previous.map(|m| m.blobs_fetched).unwrap_or_default(),
             },
         )?;
+        Ok(state)
+    }
+
+    /// Fetch only the commits the manifest names, shallowly. Servers that refuse to serve a
+    /// commit that is not a branch tip get a second, plain update.
+    fn update(&self) -> Result<()> {
+        let mut cmd = self.west();
+        cmd.args(["update", "--narrow", "-o=--depth=1"]);
+        if let Err(shallow) = self.runner.run(&mut cmd) {
+            self.runner
+                .note("shallow update failed; retrying with a full fetch");
+            let mut cmd = self.west();
+            cmd.arg("update");
+            self.runner.run(&mut cmd).map_err(|_| shallow)?;
+        }
+        Ok(())
+    }
+
+    fn read_state(&self, created: bool) -> Result<WorkspaceState> {
+        let mut cmd = self.west();
+        cmd.args(["list", "-f", "{name} {abspath}"]);
+        let paths = parse_west_list(&self.runner.output(&mut cmd)?);
+        let names: Vec<&str> = paths
+            .keys()
+            .map(String::as_str)
+            .filter(|n| *n != MANIFEST_DIR)
+            .collect();
+        // `{sha}` fails for the manifest repository, so only named projects are asked for it.
+        let mut cmd = self.west();
+        cmd.args(["list", "-f", "{name} {sha} {url}"]).args(&names);
+        let out = self.runner.output(&mut cmd)?;
+        let mut projects = BTreeMap::new();
+        for line in out.lines() {
+            let mut parts = line.trim().splitn(3, ' ');
+            let (Some(name), Some(sha), Some(url)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            if let Some(path) = paths.get(name) {
+                projects.insert(
+                    name.to_string(),
+                    WorkspaceProject {
+                        url: url.trim().to_string(),
+                        commit: sha.to_string(),
+                        path: path.clone(),
+                    },
+                );
+            }
+        }
+        let zephyr_base = projects
+            .get(ZEPHYR_PROJECT)
+            .map(|p| p.path.clone())
+            .ok_or_else(|| ZemError::ManifestInvalid {
+                path: self.manifest_path(),
+                message: format!("the resolved manifest has no project named `{ZEPHYR_PROJECT}`"),
+                help: "list Zephyr in west.yml, or import a manifest that does".to_string(),
+            })?;
         Ok(WorkspaceState {
             zephyr_base,
             projects,
-            added,
-            updated: needs_update,
+            created,
         })
     }
 
-    fn list_projects(&self) -> Result<BTreeMap<String, PathBuf>> {
-        let mut cmd = self.west();
-        cmd.args(["list", "-f", "{name} {abspath}"]);
-        let out = self.runner.output(&mut cmd)?;
-        Ok(parse_west_list(&out))
-    }
-
-    /// Checked-out commit of each named project. Kept apart from `list_projects`: `{sha}`
-    /// fails for the manifest repository, so only named projects can be asked for it.
-    pub fn commits<'n>(
-        &self,
-        names: impl IntoIterator<Item = &'n str>,
-    ) -> Result<BTreeMap<String, String>> {
-        let mut cmd = self.west();
-        cmd.args(["list", "-f", "{name} {sha}"]).args(names);
-        let out = self.runner.output(&mut cmd)?;
-        Ok(out
-            .lines()
-            .filter_map(|line| line.trim().split_once(' '))
-            .map(|(name, sha)| (name.to_string(), sha.trim().to_string()))
-            .collect())
-    }
-
-    /// Fetch binary blobs for `modules` that have not been fetched yet. Callers must hold the
-    /// workspace lock.
-    pub fn ensure_blobs<S: AsRef<str>>(
-        &self,
-        modules: &[S],
-        accept_licenses: bool,
-        force: bool,
-    ) -> Result<Vec<String>> {
-        let mut marker = self.marker()?.ok_or_else(|| ZemError::CorruptState {
+    /// Fetch binary blobs for `modules` that have not been fetched yet. Listing a module in
+    /// `[blobs].accept` is accepting its licenses. Callers must hold the workspace lock.
+    pub fn ensure_blobs<S: AsRef<str>>(&self, modules: &[S], force: bool) -> Result<Vec<String>> {
+        let mut marker = self.marker().ok_or_else(|| ZemError::CorruptState {
             path: super::marker_path(self.dir),
             message: "workspace marker is missing".to_string(),
         })?;
@@ -192,13 +203,8 @@ impl WorkspaceStore<'_> {
             .collect();
         for module in &pending {
             let mut cmd = self.west();
-            cmd.args(["blobs", "fetch", module]);
-            if accept_licenses {
-                cmd.arg("--auto-accept");
-            }
-            self.runner
-                .run(&mut cmd)
-                .map_err(|e| blob_hint(e, accept_licenses))?;
+            cmd.args(["blobs", "fetch", module, "--auto-accept"]);
+            self.runner.run(&mut cmd)?;
             marker.blobs_fetched.insert(module.to_string());
             write_marker(self.dir, &marker)?;
         }
@@ -206,32 +212,57 @@ impl WorkspaceStore<'_> {
     }
 }
 
-/// The commit `branch` currently points to on the remote.
-pub fn resolve_branch(
+/// What `git ls-remote <url> refs/heads/<rev> refs/tags/<rev> refs/tags/<rev>^{}` says
+/// `rev` is: the commit of a branch, or the commit an (annotated) tag points to.
+pub fn parse_ls_remote(out: &str, rev: &str) -> Option<String> {
+    let refs: BTreeMap<&str, &str> = out
+        .lines()
+        .filter_map(|line| {
+            let (sha, name) = line.trim().split_once(char::is_whitespace)?;
+            (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then_some((name.trim(), sha))
+        })
+        .collect();
+    [
+        format!("refs/heads/{rev}"),
+        format!("refs/tags/{rev}^{{}}"),
+        format!("refs/tags/{rev}"),
+        rev.to_string(),
+    ]
+    .iter()
+    .find_map(|name| refs.get(name.as_str()))
+    .map(|sha| sha.to_string())
+}
+
+/// The commit `rev` (a branch or tag of `url`) currently points to.
+pub fn resolve_revision(
     env: &EnvBuilder,
     runner: &Runner,
+    project: &str,
     url: &str,
-    branch: &str,
+    rev: &str,
 ) -> Result<String> {
     let mut cmd = env.command("git");
-    cmd.args(["ls-remote", "--", url, &format!("refs/heads/{branch}")]);
-    parse_ls_remote(&runner.output(&mut cmd)?).ok_or_else(|| ZemError::ResolveRevision {
+    cmd.args(["ls-remote", "--", url])
+        .arg(format!("refs/heads/{rev}"))
+        .arg(format!("refs/tags/{rev}"))
+        .arg(format!("refs/tags/{rev}^{{}}"));
+    if rev.starts_with("refs/") {
+        cmd.arg(rev);
+    }
+    let unresolved = || ZemError::ResolveRevision {
+        project: project.to_string(),
         url: url.to_string(),
-        revision: branch.to_string(),
-    })
-}
-
-fn parse_ls_remote(out: &str) -> Option<String> {
-    let sha = out.split_whitespace().next()?;
-    (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| sha.to_string())
-}
-
-fn blob_hint(err: ZemError, accepted: bool) -> ZemError {
-    err.with_command_hint(
-        "if the blobs require accepting a license, review it and set [blobs].accept_licenses = true \
-         or pass --accept-blob-licenses",
-        |_| !accepted,
-    )
+        revision: rev.to_string(),
+    };
+    let out = runner.output(&mut cmd).map_err(|e| match e {
+        ZemError::CommandFailed { .. } => e.with_command_hint(
+            &format!("git could not read {url}; check access to it"),
+            |_| true,
+        ),
+        other => other,
+    })?;
+    parse_ls_remote(&out, rev).ok_or_else(unresolved)
 }
 
 pub fn parse_west_list(out: &str) -> BTreeMap<String, PathBuf> {
@@ -251,37 +282,29 @@ pub fn parse_west_list(out: &str) -> BTreeMap<String, PathBuf> {
 mod tests {
     use super::*;
 
-    fn set(names: &[&str]) -> BTreeSet<String> {
-        names.iter().map(|s| s.to_string()).collect()
-    }
+    const A: &str = "1111111111111111111111111111111111111111";
+    const B: &str = "2222222222222222222222222222222222222222";
 
     #[test]
-    fn modules_are_only_added() {
-        let marker = WorkspaceMarker {
-            schema: MARKER_SCHEMA,
-            url: "u".into(),
-            revision: "v4.2.0".into(),
-            modules: set(&["hal_espressif", "mbedtls"]),
-            blobs_fetched: BTreeSet::new(),
-        };
+    fn parses_ls_remote_branches_and_tags() {
         assert_eq!(
-            merged_modules(Some(&marker), &set(&["hal_espressif", "lvgl"])),
-            set(&["hal_espressif", "lvgl", "mbedtls"])
+            parse_ls_remote(&format!("{A}\trefs/heads/main\n"), "main").as_deref(),
+            Some(A)
         );
+        // An annotated tag resolves to the commit, not the tag object.
+        let tag = format!("{A}\trefs/tags/v4.2.0\n{B}\trefs/tags/v4.2.0^{{}}\n");
+        assert_eq!(parse_ls_remote(&tag, "v4.2.0").as_deref(), Some(B));
+        let light = format!("{A}\trefs/tags/v1\n");
+        assert_eq!(parse_ls_remote(&light, "v1").as_deref(), Some(A));
+        // A branch wins over a tag of the same name, as in git.
+        let both = format!("{B}\trefs/tags/x\n{A}\trefs/heads/x\n");
+        assert_eq!(parse_ls_remote(&both, "x").as_deref(), Some(A));
+        assert_eq!(parse_ls_remote("", "main"), None);
+        let pull = format!("{A}\trefs/pull/1/head\n");
         assert_eq!(
-            merged_modules(None, &set(&["hal_espressif"])),
-            set(&["hal_espressif"])
+            parse_ls_remote(&pull, "refs/pull/1/head").as_deref(),
+            Some(A)
         );
-    }
-
-    #[test]
-    fn parses_ls_remote() {
-        let sha = "02f236e1206013b780c522f4edc47badbaeb2a62";
-        assert_eq!(
-            parse_ls_remote(&format!("{sha}\trefs/heads/main\n")).as_deref(),
-            Some(sha)
-        );
-        assert_eq!(parse_ls_remote(""), None);
     }
 
     #[test]

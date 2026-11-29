@@ -18,22 +18,6 @@ pub struct ResolvedTarget {
     pub board_dir: PathBuf,
 }
 
-/// `[target].arch` must agree with what zem found.
-pub(super) fn check_arch(
-    requested: Option<Arch>,
-    soc: &str,
-    actual: Arch,
-) -> Result<(), BoardError> {
-    match requested {
-        Some(requested) if requested != actual => Err(BoardError::ArchMismatch {
-            requested,
-            soc: soc.to_string(),
-            actual,
-        }),
-        _ => Ok(()),
-    }
-}
-
 /// The target for `board` (the full name passed to `west build -b`) on `soc` of `vendor`.
 /// The toolchain is the SoC's own when the profile names one, else the architecture's.
 pub(super) fn build(

@@ -166,10 +166,13 @@ fn read_json(path: &Path) -> Value {
 
 #[test]
 #[ignore = "downloads Zephyr; run explicitly"]
-fn projects_share_one_workspace_and_modules_are_additive() {
+fn projects_share_a_workspace_only_with_the_same_manifest() {
     let env = Env::new();
 
     let a = env.project(&["--board", "esp32c3_devkitm"]);
+    // init resolved the board in Zephyr's metadata and imported its HAL.
+    let west_yml = fs::read_to_string(a.path().join("west.yml")).unwrap();
+    assert!(west_yml.contains("- hal_espressif"), "{west_yml}");
     env.sync(a.path());
     let state_a = read_json(&a.path().join(".zem/state.json"));
     let workspace = PathBuf::from(state_a["workspace"]["path"].as_str().unwrap());
@@ -191,6 +194,8 @@ fn projects_share_one_workspace_and_modules_are_additive() {
             .join("VERSION")
             .is_file()
     );
+    let lock = fs::read_to_string(a.path().join("zem.lock")).unwrap();
+    assert!(lock.contains("name = \"hal_espressif\""), "{lock}");
 
     let started = Instant::now();
     let second = env.sync(a.path());
@@ -201,19 +206,29 @@ fn projects_share_one_workspace_and_modules_are_additive() {
         started.elapsed()
     );
 
-    let b = env.project(&["--board", "esp32s3_devkitc", "--feature", "mbedtls"]);
-    let out = env.sync(b.path());
-    assert!(out.contains("added mbedtls"), "{out}");
+    // Another board of the same vendor writes the same west.yml: one workspace.
+    let b = env.project(&["--board", "esp32s3_devkitc"]);
+    env.sync(b.path());
     let state_b = read_json(&b.path().join(".zem/state.json"));
     assert_eq!(state_a["workspace"]["key"], state_b["workspace"]["key"]);
+
+    // A different manifest gets a workspace of its own; a's is untouched.
+    let path = b.path().join("west.yml");
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replace("- hal_espressif", "- hal_espressif\n          - mbedtls");
+    fs::write(&path, text).unwrap();
+    env.sync(b.path());
+    let state_b = read_json(&b.path().join(".zem/state.json"));
+    assert_ne!(state_a["workspace"]["key"], state_b["workspace"]["key"]);
     assert!(state_b["modules"]["mbedtls"].is_string());
-
-    let workspaces: Vec<_> = fs::read_dir(env.home.join("workspaces")).unwrap().collect();
-    assert_eq!(workspaces.len(), 1);
-
     let state_a = read_json(&a.path().join(".zem/state.json"));
     let modules_a: Vec<_> = state_a["modules"].as_object().unwrap().keys().collect();
     assert_eq!(modules_a, ["hal_espressif"]);
+    env.zem(a.path())
+        .args(["sync", "--locked"])
+        .assert()
+        .success();
 
     let registry = read_json(&env.home.join("projects.json"));
     assert!(registry["projects"].as_object().unwrap().len() >= 2);

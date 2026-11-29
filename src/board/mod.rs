@@ -109,7 +109,7 @@ pub enum BoardError {
     #[error("cannot tell the CPU architecture of `{board}`")]
     #[diagnostic(
         code(zem::board::unknown_arch),
-        help("the board has no twister metadata with `arch`; set [target].arch in zem.toml")
+        help("add twister metadata (<board>.yaml with `arch:`) to the board's directory")
     )]
     UnknownArch { board: String },
 
@@ -124,7 +124,7 @@ pub enum BoardError {
     #[diagnostic(
         code(zem::board::not_in_zephyr),
         help(
-            "board names change between Zephyr releases; check boards/ in this release or pick another version. A custom board goes in the project's boards/<vendor>/<board>/board.yml, or in a directory listed in [target].board_roots"
+            "board names change between Zephyr releases; check boards/ in this release or pick another version. A custom board goes in the project's boards/<vendor>/<board>/board.yml, or in a module of west.yml whose zephyr/module.yml sets `board_root`"
         )
     )]
     NotInZephyr { board: String, version: String },
@@ -146,7 +146,7 @@ pub enum BoardError {
     #[diagnostic(
         code(zem::board::no_boards_dir),
         help(
-            "[target].board_roots lists directories that hold boards/<vendor>/<board>/, not the board directories themselves"
+            "a board root (a module's `board_root`) is the directory that holds boards/<vendor>/<board>/, not the board directory itself"
         )
     )]
     NoBoardsDir { root: String },
@@ -162,17 +162,6 @@ pub enum BoardError {
     #[error("`{board}` is not a valid build target")]
     #[diagnostic(code(zem::board::invalid_target), help("valid targets: {valid}"))]
     InvalidTarget { board: String, valid: String },
-
-    #[error("[target].arch = \"{requested}\" conflicts with SoC {soc}, which is {actual}")]
-    #[diagnostic(
-        code(zem::board::arch_mismatch),
-        help("remove [target].arch; it is detected from the board automatically")
-    )]
-    ArchMismatch {
-        requested: Arch,
-        soc: String,
-        actual: Arch,
-    },
 }
 
 #[cfg(test)]

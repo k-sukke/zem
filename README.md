@@ -1,12 +1,13 @@
 # zem — Zephyr Environment Manager
 
-A CLI that sets up an isolated Zephyr RTOS build and flash environment from a single declarative
-`zem.toml` — just say which board and which Zephyr version you want. Built for the ESP32 series; Raspberry Pi
+A CLI that sets up an isolated Zephyr RTOS build and flash environment next to your project's own `west.yml`.
+`west.yml` says which sources you build with (Zephyr, modules, your private repositories and forks); a small
+`zem.toml` says the rest: the board, which blob licenses you accept, and the host-side environment. Built for the ESP32 series; Raspberry Pi
 RP2040 / RP2350 boards build too.
 
 ```sh
 zem init --name blinky --board esp32_devkitc
-zem sync          # prepares the west workspace, Python, SDK and blobs
+zem sync          # fetches what west.yml lists, then Python, the SDK and blobs
 zem west build
 zem west flash
 zem west espressif monitor
@@ -48,12 +49,14 @@ Getting started with Zephyr on an ESP32 involves a lot of setup that has nothing
 
 zem tries to solve these with the following principles:
 
-- **Declarative**: the only file in your project is `zem.toml`. Running `zem sync` repeatedly converges to the same state (idempotent).
+- **Declarative**: `west.yml` holds the sources and `zem.toml` everything west.yml cannot say (SDK, Python, blobs,
+  isolation). Running `zem sync` repeatedly converges to the same state (idempotent).
 - **Isolated**: west / cmake / Python launched by zem do not see variables or `PATH` entries from a host ESP-IDF,
   another Zephyr or other Python environments. zem never modifies your shell configuration or `~/.cmake`.
 - **Shared**: Zephyr workspaces, venvs and SDKs live once in `~/.zem` and are shared between projects with the same setup.
-  Even when shared, each project's build only uses its own modules.
-- **Reproducible**: `zem.lock` records the Zephyr and module commits, the SDK and the Python packages;
+  A workspace is shared only by projects whose `west.yml` resolves to the same manifest, so a build only sees its
+  own modules.
+- **Reproducible**: `zem.lock` records the commit of every project west.yml resolves to, the SDK and the Python packages;
   `zem sync --locked` reproduces them exactly.
 
 ## Requirements
@@ -121,39 +124,54 @@ cargo install --git https://github.com/k-sukke/zem
 
 ```sh
 mkdir blinky && cd blinky
-zem init --name blinky --board esp32_devkitc
+zem init --board esp32_devkitc
 ```
 
-This writes `zem.toml`. The application (`CMakeLists.txt`, `prj.conf`, ...) lives in the same directory; if there is
-no `CMakeLists.txt`, zem scaffolds a hello world app that prints the board name.
+This writes `zem.toml` and a minimal `west.yml`. The application (`CMakeLists.txt`, `prj.conf`, ...) lives in the
+same directory; if there is no `CMakeLists.txt`, zem scaffolds a hello world app that prints the board name.
 Omitted arguments are asked for interactively.
 
+`zem init` looks the board up in Zephyr's board metadata (a small sparse fetch, cached in `~/.zem/cache`) and imports
+only the modules it needs from Zephyr's own west.yml:
+
+```yaml
+manifest:
+  remotes:
+    - name: zephyrproject-rtos
+      url-base: https://github.com/zephyrproject-rtos
+  projects:
+    - name: zephyr
+      remote: zephyrproject-rtos
+      revision: v4.2.0                # a release tag, branch or commit SHA
+      import:
+        name-allowlist:
+          - hal_espressif
+```
+
 ```toml
-schema = 1
-
-[project]
-name = "blinky"
-
-[zephyr]
-version = "v4.2.0"          # a release tag or commit SHA
-
 [target]
 board = "esp32_devkitc"     # qualified names (e.g. esp32s3_devkitc/esp32s3/procpu) also work
 
-[modules]
-features = []               # mbedtls, lvgl, littlefs, mcuboot, segger
-extra = []                  # any project name from Zephyr's west.yml
-
 [blobs]
-accept_licenses = false     # accept Espressif binary blob licenses non-interactively
+accept = ["hal_espressif"]  # modules whose binary blob licenses you accept
 
 [python]
 version = "3.12"
+# requirements = ["requirements.txt"]   # the project's own requirements files
+# build_tools = "venv"                  # cmake and ninja from the venv ("host": from PATH)
 
 [build]
 dir = "build"
 # cmake_args = ["-DEXTRA_CONF_FILE=debug.conf"]
+
+# [sdk]
+# version = "auto"           # follows zephyr/SDK_VERSION
+# toolchains = []            # in addition to the board's
 ```
+
+In a directory that already has a `west.yml` (an existing west project), `zem init` keeps it as it is and only
+writes `zem.toml`. `--offline` skips the board lookup; west.yml then imports no modules, and `zem sync` warns about
+the board's missing HAL.
 
 ### 2. Prepare the environment
 
@@ -162,18 +180,21 @@ zem sync --dry-run   # only show what would be created or reused
 zem sync
 ```
 
-Sync runs seven steps. When nothing has changed, subsequent runs finish in under a second.
+Sync runs eight steps. When nothing has changed, subsequent runs finish in about a second, without network access.
 
 1. Python environment (download the pinned uv, create the shared west venv)
-2. Zephyr workspace (`west init` / `west update`, shallow-fetching only the required modules)
-3. Board check (against Zephyr's `board.yml` / `soc.yml`)
-4. Zephyr's Python requirements (the project venv, built once the workspace exists)
-5. Zephyr SDK (the version that Zephyr requires, with only the needed toolchains)
-6. Binary blobs (`west blobs fetch`)
-7. Project state (`.zem/state.json`, `zem.lock`)
+2. Resolve west.yml (branches and tags become commits; `zem.lock` supplies them when west.yml has not changed)
+3. West workspace (`west init` / `west update` for a manifest that has none yet, shallow-fetching only the pinned
+   commits, then `west manifest --freeze`)
+4. Board check (against `board.yml` / `soc.yml` in the Zephyr tree and the project's `boards/`)
+5. Python requirements (Zephyr's, plus `[python].requirements`; the project venv)
+6. Zephyr SDK (the version that Zephyr requires, with only the needed toolchains)
+7. Binary blobs (`west blobs fetch` for the modules in `[blobs].accept`)
+8. Project state (`.zem/state.json`, `zem.lock`)
 
-If blob licenses need to be accepted, review them and run `zem sync --accept-blob-licenses`,
-or set `[blobs].accept_licenses = true`. On failure, zem shows which step failed and where the log is.
+zem never edits `west.yml`. If the board usually needs a module that west.yml does not import (its HAL), sync warns
+and tells you what to add. Listing a module in `[blobs].accept` accepts its blob licenses; blobs of other modules
+are not fetched. On failure, zem shows which step failed and where the log is.
 Use `-v` / `--verbose` to see west and uv output directly.
 
 ### 3. Build, flash, monitor
@@ -192,8 +213,6 @@ arguments through unchanged. zem does not wrap or translate west commands; inste
 configuration (`.zem/west-config`, through `WEST_CONFIG_LOCAL`) with:
 
 - `build.board` — the board from `zem.toml`, as `zem sync` resolved it (with the default CPU cluster added)
-- `manifest.project-filter` — only this project's modules are active in the shared workspace, so they are the only
-  ones Zephyr builds with
 - `build.dir-fmt` — `[build].dir`, so `west flash` and `west espressif monitor` find the build too
 - `build.cmake-args` — `[build].cmake_args`, plus a Zephyr cache directory inside `~/.zem`
 
@@ -206,7 +225,51 @@ from `zem.toml`, so set things there rather than with `west config`. To pin the 
 ESPTOOL_PORT = "/dev/cu.usbserial-10"
 ```
 
-Use `zem sync`, not `west update`, to update the shared workspace.
+Use `zem sync`, not `west update`: edit west.yml and sync. The workspace is shared with every project whose
+manifest is the same, so changes to its checkouts affect them too. To work on a module while you build, keep it in
+your repository and pass it with `cmake_args = ["-DZEPHYR_EXTRA_MODULES=/path/to/module"]` instead.
+
+### Your own west.yml
+
+Everything west.yml can express works: private repositories, forks of a HAL, projects at branches, and importing a
+company manifest (a T3 setup) — git authenticates as it does for you (SSH agent, credential helpers).
+
+```yaml
+manifest:
+  remotes:
+    - name: zephyrproject-rtos
+      url-base: https://github.com/zephyrproject-rtos
+  projects:
+    - name: zephyr
+      remote: zephyrproject-rtos
+      revision: v4.2.0
+      import:
+        name-allowlist: [mbedtls]
+    - name: hal_espressif             # a fork instead of Zephyr's own
+      url: git@github.com:acme/hal_espressif
+      revision: acme-fixes
+    - name: acme-drivers              # a private module (has zephyr/module.yml)
+      url: git@github.com:acme/drivers
+      revision: main
+```
+
+```yaml
+# T3: the company manifest decides Zephyr and the modules.
+manifest:
+  projects:
+    - name: acme-manifest
+      url: git@github.com:acme/zephyr-manifest
+      revision: v2.1.0
+      import: true
+```
+
+zem copies west.yml into `~/.zem/workspaces/ws-<hash>/`, named after the manifest's content with every revision
+pinned, so the same manifest is fetched once however many projects use it. Branches are pinned to their current
+commit in `zem.lock` and only move with `zem sync --update`. `west.yml` must sit at the project root, list a project
+named `zephyr` (or import one), and not use `self: import:` (manifest files inside the project's own repository);
+`self: west-commands:` is ignored.
+
+
 
 ### 4. Run other commands in the isolated environment
 
@@ -242,7 +305,7 @@ Ctrl+]: on Windows, Ctrl+C reaches the monitor as an interrupt, which it forward
 
 | Command | Description |
 |---|---|
-| `zem init` | Create `zem.toml` (and a hello world app) |
+| `zem init [--board B] [--zephyr-version REV] [--offline]` | Create `zem.toml`, `west.yml` (unless one exists) and a hello world app |
 | `zem sync [--dry-run] [--locked] [--update] [-v]` | Prepare the environment |
 | `zem west <args...>` | Run west in the project root (`build`, `flash`, `espressif monitor`, ...) |
 | `zem run <cmd...>` | Run any command in the isolated environment |
@@ -251,20 +314,19 @@ Ctrl+]: on Windows, Ctrl+C reaches the monitor as an interrupt, which it forward
 | `zem cache list` / `zem cache gc [--dry-run]` | Show `~/.zem` usage and remove unused entries |
 | `zem doctor [--fix]` | Check host tools, configuration and project state (`--fix` prints fix commands; it does not run them) |
 
-If `zem.toml` changed since the last `zem sync`, `west` / `run` / `shell` / `env` stop and ask you to
+If `zem.toml` or `west.yml` changed since the last `zem sync`, `west` / `run` / `shell` / `env` stop and ask you to
 run `zem sync`. They never sync automatically.
 
 ## Reproducibility: `zem.lock`
 
-`zem sync` writes `zem.lock` next to `zem.toml`. It contains the commit SHAs of Zephyr and its modules, the SDK version,
-and the list of installed Python packages. **Commit `zem.lock`.**
+`zem sync` writes `zem.lock` next to `zem.toml`. It contains the sha256 of `west.yml`, the URL and commit of every
+project west.yml resolves to (imports included), the SDK version and toolchains, and the installed Python packages.
+**Commit `zem.lock`.**
 
-- Plain `zem sync`: follows the lock if present; if the result differs, warns and updates the lock.
-- `zem sync --locked`: fails without touching the lock if it is missing, stale or does not match (for CI).
-- `zem sync --update`: ignores the lock and fetches the latest.
-
-If `[zephyr].version` is a branch name (e.g. `main`), zem pins the commit at sync time and
-only moves to a newer commit with `--update`.
+- Plain `zem sync`: while west.yml is unchanged, takes the lock's commits for its branches and tags (no network
+  needed); if the result differs, warns and updates the lock.
+- `zem sync --locked`: fails without touching the lock unless west.yml resolves exactly to what it records (for CI).
+- `zem sync --update`: ignores the lock and resolves branches and tags again.
 
 ## `~/.zem` and cache management
 
@@ -274,7 +336,7 @@ The project's `.zem/` holds only lightweight files and is git-ignored.
 ```
 ~/.zem/
 ├── tools/        # the pinned uv and the shared west venv
-├── workspaces/   # Zephyr + modules (per Zephyr revision, shared across projects)
+├── workspaces/   # Zephyr + modules (one per resolved manifest, shared across projects)
 ├── venvs/        # project Python environments (built once, never modified)
 ├── sdk/          # Zephyr SDK (only the toolchains you need)
 ├── python/       # Python interpreters managed by uv
@@ -325,7 +387,8 @@ twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module 
 - A board name without a CPU cluster gets the SoC's main core: `esp32s3_devkitc` becomes
   `esp32s3_devkitc/esp32s3/procpu`. Boards with several SoCs need the SoC in the name (`board/soc`).
 - ESP32-H2 requires a Zephyr newer than 4.2.
-- Arm targets also get Zephyr's CMSIS modules (`cmsis`, and `cmsis_6` from Zephyr v4.1 on).
+- Arm targets also need Zephyr's CMSIS modules (`cmsis`, and `cmsis_6` from Zephyr v4.1 on); `zem init` adds them
+  to west.yml.
 - Raspberry Pi boards flash and log the usual Zephyr way, through west:
   - `zem west flash -r uf2` copies `zephyr.uf2` to a board held in BOOTSEL mode and needs no other tools.
   - On RP2040 boards (`rpi_pico`), `zem west flash -r pyocd` works with a CMSIS-DAP probe such as the Raspberry Pi
@@ -334,7 +397,7 @@ twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module 
   - The console is on UART0 (GPIO0/1). Build with `-- -DSNIPPET=cdc-acm-console` to get it on the board's USB
     instead. Open the port with any serial terminal, or with the venv's pyserial:
     `zem run python -m serial.tools.miniterm <port> 115200`.
-  - For RTT logs over the probe instead, add `features = ["segger"]` to `[modules]` and build with
+  - For RTT logs over the probe instead, add `segger` to the `name-allowlist` in west.yml and build with
     `-- -DSNIPPET=rtt-console`, then run `zem west rtt -r pyocd`.
 - `zem init` offers a short list of common boards; any other board name can be typed in.
 
@@ -361,14 +424,7 @@ my-product/
 ```
 
 When the project's `boards/` defines a board, `zem sync` searches it before Zephyr's own boards and `zem west build`
-passes the project directory to Zephyr as `BOARD_ROOT`. Boards shared by several products can live elsewhere in
-the repository:
-
-```toml
-[target]
-board = "acme_sensor"
-board_roots = ["../shared"]   # each holds boards/<vendor>/<board>/
-```
+passes the project directory to Zephyr as `BOARD_ROOT`.
 
 Copying an existing board (for example `boards/seeed/xiao_esp32c3` in Zephyr) and renaming it is the quickest
 start. The SoC must still be one Zephyr defines; a board name defined in two roots is an error, as in Zephyr.
@@ -381,9 +437,8 @@ For small changes to an existing board (an LED or a bus on other pins), a device
 
 Details and the plan are in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progress.md) (Japanese).
 
-1. **Custom boards: boards only.** Boards in the project or in `[target].board_roots` work. Boards in a Zephyr
-   module's `board_root`, custom SoCs (`SOC_ROOT`) and board extensions (`board.yml` with `extend:`) are not read
-   by `zem sync` yet.
+1. **Custom boards: boards only.** Boards in the project's `boards/` work. Boards in a Zephyr module's `board_root`,
+   custom SoCs (`SOC_ROOT`) and board extensions (`board.yml` with `extend:`) are not read by `zem sync` yet.
 2. **Host tools for flashing and debugging.** zem manages the environment and leaves flashing, monitoring and
    debugging to west. Python-based tools (pyOCD, pyserial) are in the project venv, and ESP32's esptool comes with
    `hal_espressif`. Native tools (OpenOCD, J-Link, STM32CubeProgrammer, ...) you install yourself. After a build,
@@ -394,9 +449,11 @@ Details and the plan are in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progre
    (Japanese) for the full split and the plan.
 3. **Only Espressif and Raspberry Pi SoCs.** Each vendor is one profile in [`src/vendor/`](src/vendor/); boards of
    other vendors stop `zem sync` at the Board step.
-4. **Board-specific modules.** Modules a board needs beyond its SoC's HAL are not added. For example
-   `rpi_pico/rp2040/w` builds, but without its Wi-Fi chip's `hal_infineon` (and its blobs); listing it in
-   `[modules].extra` adds the module, but zem does not fetch blobs for extra modules.
+4. **Board-specific modules.** `zem init` imports only the SoC's HAL (and CMSIS on Arm). For example
+   `rpi_pico/rp2040/w` needs its Wi-Fi chip's `hal_infineon` too: add it to west.yml, and to `[blobs].accept` for
+   its blobs.
+5. **One workspace per manifest.** Each distinct manifest is a full workspace: changing west.yml fetches Zephyr
+   again (shallowly). `zem cache gc` removes workspaces no project uses any more.
 
 ## Development
 
@@ -417,7 +474,7 @@ The settings are in [`release.toml`](release.toml); nothing is published to crat
 [cargo-dist](https://axodotdev.github.io/cargo-dist/), which builds the binaries, creates the GitHub Release, and
 publishes the Homebrew formula to [`k-sukke/homebrew-tap`](https://github.com/k-sukke/homebrew-tap).
 
-Design notes are in [`docs/`](docs/) (Japanese): the MVP design and per-phase notes in [`docs/mvp-plan.md`](docs/mvp-plan.md), the plan for supporting more MCUs in [`docs/multi-mcu-readiness.md`](docs/multi-mcu-readiness.md), and its progress and remaining issues in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progress.md). Changes per release are in [`CHANGELOG.md`](CHANGELOG.md).
+Design notes are in [`docs/`](docs/) (Japanese): the MVP design and per-phase notes in [`docs/mvp-plan.md`](docs/mvp-plan.md), the design for using the project's own west.yml in [`docs/west-yml-design.md`](docs/west-yml-design.md), the plan for supporting more MCUs in [`docs/multi-mcu-readiness.md`](docs/multi-mcu-readiness.md), and its progress and remaining issues in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progress.md). Changes per release are in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## License
 

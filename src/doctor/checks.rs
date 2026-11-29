@@ -25,7 +25,7 @@ pub fn collect(cwd: &Path) -> Report {
     let project = config::load(cwd);
     let install_cmake_ninja = project
         .as_ref()
-        .map(|p| p.config.python.install_cmake_ninja)
+        .map(|p| p.config.python.build_tools == crate::config::BuildTools::Venv)
         .unwrap_or(true);
     let home = ZemHome::resolve().ok();
 

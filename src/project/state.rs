@@ -9,11 +9,11 @@ use crate::config::RelPath;
 use crate::error::{Result, ZemError};
 use crate::fsutil;
 
-pub const STATE_SCHEMA: u32 = 1;
+pub const STATE_SCHEMA: u32 = 2;
 pub const STATE_FILE: &str = "state.json";
 
 /// What the last successful `zem sync` resolved. `west`/`run`/`env` read this instead of
-/// re-resolving, and compare `config_hash` to detect a stale sync.
+/// re-resolving, and compare `config_hash` (zem.toml and west.yml) to detect a stale sync.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectState {
     pub schema: u32,
@@ -23,7 +23,7 @@ pub struct ProjectState {
     pub target: TargetState,
     pub workspace: StoreRef,
     pub zephyr_base: PathBuf,
-    /// Modules this project builds with (not the whole shared workspace).
+    /// Every project of the resolved manifest but zephyr, by west project name.
     pub modules: BTreeMap<String, PathBuf>,
     pub venv: StoreRef,
     pub sdk: StoreRef,
