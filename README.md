@@ -492,10 +492,14 @@ Details and the plan are in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progre
    macOS and Linux its projects are copies of `~/.zem/checkouts/` that share their disk (APFS clones on macOS, hard
    links on Linux), so Zephyr at one commit is on disk once. A new manifest is filled from those checkouts and fetches
    the rest (projects at tags or branches in an imported manifest, and those with submodules, are always fetched).
-   Blobs are still fetched per workspace. On Windows every workspace keeps full copies. Where copies are hard links
-   (Linux, or a macOS volume that is not APFS), a file edited in place in `~/.zem` changes for every workspace with
-   that commit: edit a module in your own repository (see above). `zem cache` sizes of workspaces leave out their
-   copies, so they are lower bounds.
+   Blobs fetched into a copy are added to its checkout, so the next workspace with that commit gets them with its
+   copy and `west blobs fetch` only checks their hashes. Blobs of a module whose licenses one project accepted are
+   therefore on disk for other projects in the same `ZEM_HOME` too (each project still fetches only what its own
+   `[blobs].accept` lists). On Windows every workspace keeps full copies and fetches its own blobs. Where copies are
+   hard links (Linux, or a macOS volume that is not APFS), a file edited in place in `~/.zem` changes for every
+   workspace with that commit: edit a module in your own repository (see above); `zem doctor` warns when the
+   project's workspace has changed copies. `zem cache` sizes of workspaces leave out their copies, so they are lower
+   bounds.
 
 ## Development
 

@@ -22,6 +22,8 @@ pub struct ZephyrModule {
     /// `package-managers.pip.requirement-files`, resolved against `dir`.
     pub pip_requirements: Vec<PathBuf>,
     pub has_blobs: bool,
+    /// Where the blobs module.yml lists go (`zephyr/blobs/<path>`), resolved against `dir`.
+    pub blob_files: Vec<PathBuf>,
 }
 
 fn str_at<'v>(value: &'v Value, path: &[&str]) -> Option<&'v Value> {
@@ -71,6 +73,14 @@ pub fn read(project: &str, dir: &Path) -> Result<Option<ZephyrModule>> {
         .get("blobs")
         .and_then(Value::as_sequence)
         .is_some_and(|b| !b.is_empty());
+    let blob_files = value
+        .get("blobs")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b.get("path").and_then(Value::as_str))
+        .map(|p| rel(&rel(dir, "zephyr/blobs"), p))
+        .collect();
     Ok(Some(ZephyrModule {
         project: project.to_string(),
         name,
@@ -78,6 +88,7 @@ pub fn read(project: &str, dir: &Path) -> Result<Option<ZephyrModule>> {
         board_root,
         pip_requirements,
         has_blobs,
+        blob_files,
     }))
 }
 
@@ -109,6 +120,10 @@ mod tests {
             [dir.join("scripts").join("requirements.txt")]
         );
         assert!(m.has_blobs);
+        assert_eq!(
+            m.blob_files,
+            [dir.join("zephyr").join("blobs").join("lib").join("x.a")]
+        );
     }
 
     #[test]
