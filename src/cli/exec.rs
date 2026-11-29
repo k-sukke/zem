@@ -15,7 +15,7 @@ use crate::session::Session;
 
 #[derive(Debug, Args)]
 pub struct WestArgs {
-    /// west arguments, e.g. `build`, `flash` or `espressif monitor -d`
+    /// west arguments, e.g. `build`, `flash -r uf2` or `espressif monitor`
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
 }

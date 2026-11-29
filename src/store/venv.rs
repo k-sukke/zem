@@ -24,10 +24,10 @@ use crate::error::{Result, ZemError};
 use crate::fsutil;
 use crate::home::keys::sha256_hex;
 use crate::home::{WestVenvKey, ZemHome};
-use crate::lock::FileLock;
 use crate::lockfile;
 use crate::platform;
 use crate::process::Runner;
+use crate::store::FileLock;
 
 /// Zephyr's requirements installed into project venvs, relative to the zephyr checkout: the
 /// base set, plus run-test for the flash and debug tools west's runners import (pyOCD for
@@ -78,14 +78,9 @@ pub fn build_packages(cfg: &Python) -> Vec<String> {
     if cfg.install_cmake_ninja {
         packages.extend(["cmake".to_string(), "ninja".to_string()]);
     }
-    let mut extras: Vec<String> = cfg
-        .extra_requirements
-        .iter()
-        .map(|r| r.trim().to_string())
-        .collect();
-    extras.sort();
-    extras.dedup();
-    packages.extend(extras);
+    packages.extend(crate::config::normalize_requirements(
+        &cfg.extra_requirements,
+    ));
     packages
 }
 
@@ -291,24 +286,11 @@ pub fn ensure_project(
 /// An install against zem.lock's pins fails when the requirements moved on (a newer Zephyr
 /// or zem asks for packages the pins exclude); re-resolving is the way out.
 fn pin_hint(err: ZemError) -> ZemError {
-    match err {
-        ZemError::CommandFailed {
-            command,
-            status,
-            tail,
-            advice,
-        } if tail.contains(UNSATISFIABLE) => ZemError::CommandFailed {
-            command,
-            status,
-            tail,
-            advice: Some(format!(
-                "zem.lock pins Python packages that conflict with the current requirements; \
-                 run `zem sync --update` to re-resolve them{}",
-                advice.map(|a| format!("; {a}")).unwrap_or_default()
-            )),
-        },
-        other => other,
-    }
+    err.with_command_hint(
+        "zem.lock pins Python packages that conflict with the current requirements; \
+         run `zem sync --update` to re-resolve them",
+        |tail| tail.contains(UNSATISFIABLE),
+    )
 }
 
 /// What uv prints when the requirements and constraints cannot be resolved together.

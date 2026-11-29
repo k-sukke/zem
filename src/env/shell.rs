@@ -80,11 +80,13 @@ pub fn diff(current: &EnvBuilder, target: &EnvBuilder) -> EnvDiff {
     out
 }
 
-fn single_quote(value: &str) -> String {
+/// A POSIX shell single-quoted string.
+pub fn single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
-fn fish_quote(value: &str) -> String {
+/// A fish single-quoted string (fish also treats `\\` specially inside quotes).
+pub fn fish_quote(value: &str) -> String {
     format!("'{}'", value.replace('\\', r"\\").replace('\'', r"\'"))
 }
 

@@ -1,6 +1,5 @@
 //! A synced project, ready to run west or other tools in its isolated environment.
 
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -76,7 +75,7 @@ impl Session {
                 home: &self.home,
                 venv_dir: &self.state.venv.path,
                 zephyr_base: Some(&self.state.zephyr_base),
-                sdk_dir: self.state.sdk.as_ref().map(|s| s.path.as_path()),
+                sdk_dir: Some(&self.state.sdk.path),
                 west_config: Some(&self.west_config_path()),
             },
             &config,
@@ -84,7 +83,7 @@ impl Session {
     }
 
     pub fn west(&self) -> PathBuf {
-        venv_west(&self.state.venv.path)
+        crate::store::venv::west_bin(&self.state.venv.path)
     }
 
     pub fn build_dir(&self) -> PathBuf {
@@ -138,15 +137,9 @@ impl Session {
 
     /// Resolve `program` against the isolated PATH, so `zem run west` picks the venv's west.
     pub fn resolve_program(&self, env: &EnvBuilder, program: &str) -> Result<PathBuf> {
-        let path = env.get("PATH").unwrap_or(OsStr::new(""));
-        let cwd = std::env::current_dir().map_err(ZemError::io("."))?;
-        which::which_in(program, Some(path), cwd)
-            .map_err(|_| ZemError::CommandNotFound(program.to_string()))
+        env.which(program)
+            .ok_or_else(|| ZemError::CommandNotFound(program.to_string()))
     }
-}
-
-pub fn venv_west(venv: &Path) -> PathBuf {
-    platform::venv_bin_dir(venv).join(platform::exe_name("west"))
 }
 
 pub fn check(state: &ProjectState, loaded: &LoadedConfig, home: &ZemHome) -> Result<()> {
@@ -164,13 +157,11 @@ pub fn check(state: &ProjectState, loaded: &LoadedConfig, home: &ZemHome) -> Res
             home.root().display()
         ));
     }
-    let Some(sdk) = &state.sdk else {
-        return stale("the Zephyr SDK is not installed".into());
-    };
+    let sdk = &state.sdk;
     let mut required = vec![
         state.zephyr_base.clone(),
         platform::venv_python(&state.venv.path),
-        venv_west(&state.venv.path),
+        crate::store::venv::west_bin(&state.venv.path),
     ];
     required.extend(state.modules.values().cloned());
     required.extend(

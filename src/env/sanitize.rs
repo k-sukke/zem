@@ -66,7 +66,7 @@ pub fn is_polluting_path_entry(entry: &Path, foreign_prefixes: &[PathBuf]) -> bo
     entry.components().any(|c| match c {
         Component::Normal(name) => {
             let name = name.to_string_lossy().to_ascii_lowercase();
-            name.starts_with("zephyr-sdk-") || vendor::is_vendor_path_component(&name)
+            name.starts_with(crate::home::SDK_DIR_PREFIX) || vendor::is_vendor_path_component(&name)
         }
         _ => false,
     })

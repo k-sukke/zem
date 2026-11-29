@@ -119,7 +119,7 @@ impl SdkStore<'_> {
         if need_minimal {
             let asset = minimal_asset(self.version, host);
             let archive = self.fetch(&asset, &sums)?;
-            let top = format!("zephyr-sdk-{}", self.version);
+            let top = format!("{}{}", crate::home::SDK_DIR_PREFIX, self.version);
             let staged = extract_staged(&archive, &sdk_root, &top)?;
             // A partial SDK dir can only hold toolchains installed by an earlier run; keep them.
             if dir.is_dir() {
@@ -179,9 +179,9 @@ fn extract_staged(archive: &Path, parent: &Path, top: &str) -> Result<StagedDir>
     let staged = StagedDir::new_in(parent)?;
     platform::extract_sdk_archive(archive, staged.path()).map_err(ZemError::io(archive))?;
     if !staged.path().join(top).is_dir() {
-        return Err(ZemError::CorruptState {
+        return Err(ZemError::InvalidArchive {
             path: archive.to_path_buf(),
-            message: format!("archive does not contain `{top}/`"),
+            message: format!("it does not contain `{top}/`"),
         });
     }
     Ok(staged)

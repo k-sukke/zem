@@ -1,6 +1,9 @@
 //! Shared, content-addressed stores under ZEM_HOME. Each store directory carries a marker
 //! file describing what is installed; a store without a valid marker is treated as absent.
 
+mod file_lock;
+
+pub use file_lock::FileLock;
 pub mod download;
 pub mod gc;
 pub mod registry;
@@ -17,7 +20,6 @@ use serde::de::DeserializeOwned;
 use crate::error::{Result, ZemError};
 use crate::fsutil;
 use crate::home::ZemHome;
-use crate::lock::FileLock;
 
 pub const MARKER_FILE: &str = ".zem-store.json";
 pub const MARKER_SCHEMA: u32 = 1;

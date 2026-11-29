@@ -100,12 +100,7 @@ impl VenvKey {
         extra_requirements: &[String],
         install_cmake_ninja: bool,
     ) -> Self {
-        let mut extra: Vec<String> = extra_requirements
-            .iter()
-            .map(|r| r.trim().to_string())
-            .collect();
-        extra.sort();
-        extra.dedup();
+        let extra = crate::config::normalize_requirements(extra_requirements);
         VenvKey {
             workspace,
             python: python.trim().to_string(),
@@ -144,9 +139,7 @@ pub struct WestVenvKey {
 
 impl WestVenvKey {
     pub fn new(python: &str, packages: &[String]) -> Self {
-        let mut packages: Vec<String> = packages.iter().map(|p| p.trim().to_string()).collect();
-        packages.sort();
-        packages.dedup();
+        let packages = crate::config::normalize_requirements(packages);
         WestVenvKey {
             python: python.trim().to_string(),
             packages,

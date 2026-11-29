@@ -226,24 +226,11 @@ fn parse_ls_remote(out: &str) -> Option<String> {
 }
 
 fn blob_hint(err: ZemError, accepted: bool) -> ZemError {
-    match err {
-        ZemError::CommandFailed {
-            command,
-            status,
-            tail,
-            advice,
-        } if !accepted => ZemError::CommandFailed {
-            command,
-            status,
-            tail,
-            advice: Some(format!(
-                "if the blobs require accepting a license, review it and set [blobs].accept_licenses = true \
-                 or pass --accept-blob-licenses{}",
-                advice.map(|a| format!("; {a}")).unwrap_or_default()
-            )),
-        },
-        other => other,
-    }
+    err.with_command_hint(
+        "if the blobs require accepting a license, review it and set [blobs].accept_licenses = true \
+         or pass --accept-blob-licenses",
+        |_| !accepted,
+    )
 }
 
 pub fn parse_west_list(out: &str) -> BTreeMap<String, PathBuf> {

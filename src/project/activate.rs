@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use super::ProjectDir;
-use crate::env::shell::{batch_escape, powershell_quote};
+use crate::env::shell::{batch_escape, fish_quote, powershell_quote, single_quote};
 use crate::error::Result;
 use crate::fsutil;
 
@@ -9,14 +9,6 @@ pub const ACTIVATE_SH: &str = "activate.sh";
 pub const ACTIVATE_FISH: &str = "activate.fish";
 pub const ACTIVATE_PS1: &str = "activate.ps1";
 pub const ACTIVATE_BAT: &str = "activate.bat";
-
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
-fn fish_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\\', r"\\").replace('\'', r"\'"))
-}
 
 /// The scripts delegate to `zem env` so they always reflect the current shell's environment;
 /// `fallback_exe` is used when `zem` is not on PATH.
@@ -26,8 +18,8 @@ pub fn render_sh(root: &Path, fallback_exe: &Path) -> String {
          if command -v zem >/dev/null 2>&1; then _zem=zem; else _zem={exe}; fi\n\
          eval \"$(\"$_zem\" --project-dir {root} env --shell posix)\"\n\
          unset _zem\n",
-        exe = sh_quote(&fallback_exe.to_string_lossy()),
-        root = sh_quote(&root.to_string_lossy()),
+        exe = single_quote(&fallback_exe.to_string_lossy()),
+        root = single_quote(&root.to_string_lossy()),
     )
 }
 
@@ -141,9 +133,9 @@ fn reapply_sh(root: &Path, exe: &Path, prompt: &str) -> String {
     format!(
         "eval \"$({exe} --project-dir {root} env --shell posix)\"\n\
          PS1={prompt}\"$PS1\"\n",
-        exe = sh_quote(&exe.to_string_lossy()),
-        root = sh_quote(&root.to_string_lossy()),
-        prompt = sh_quote(prompt),
+        exe = single_quote(&exe.to_string_lossy()),
+        root = single_quote(&root.to_string_lossy()),
+        prompt = single_quote(prompt),
     )
 }
 
@@ -156,7 +148,7 @@ pub fn render_zshenv(own_dir: &Path) -> String {
          [ -r \"$ZDOTDIR/.zshenv\" ] && . \"$ZDOTDIR/.zshenv\"\n\
          ZEM_USER_ZDOTDIR=\"$ZDOTDIR\"\n\
          ZDOTDIR={own}\n",
-        own = sh_quote(&own_dir.to_string_lossy()),
+        own = single_quote(&own_dir.to_string_lossy()),
     )
 }
 

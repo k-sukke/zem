@@ -1,10 +1,7 @@
-use serde::{Deserialize, Serialize};
-
 use super::{Arch, BoardError, BoardId, SocId};
 use crate::vendor::{self, SocInfo, VendorProfile};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolutionSource {
     Qualifier,
     StaticTable,

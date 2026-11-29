@@ -28,7 +28,6 @@ pub struct SyncPlan {
     /// A branch revision whose commit is not pinned yet; sync resolves it and calls
     /// [`SyncPlan::pin_commit`] so the shared workspace never follows a moving branch.
     pub unresolved_branch: bool,
-    pub venv_key: VenvKey,
     pub venv_name: String,
     /// Where `venv_name` lives. The venv sync uses can be a sibling of this one.
     pub venv_dir: PathBuf,
@@ -42,7 +41,7 @@ pub struct SyncPlan {
 
 pub fn plan(loaded: &LoadedConfig, home: &ZemHome) -> Result<SyncPlan> {
     let cfg = &loaded.config;
-    let validated = validate(cfg)?;
+    let mut validated = validate(cfg)?;
     let project = ProjectDir::new(&loaded.root, home)?;
     let lock = lockfile::read(&loaded.root)?;
 
@@ -60,6 +59,15 @@ pub fn plan(loaded: &LoadedConfig, home: &ZemHome) -> Result<SyncPlan> {
         SdkVersion::Auto => None,
     };
 
+    // `zem init` writes the expanded name itself, so only an existing zem.toml hears this.
+    if let Some(t) = &validated.target
+        && let Some(original) = &t.normalized_from
+    {
+        validated.warnings.push(format!(
+            "board `{original}` was expanded to `{}`; consider writing the full name in zem.toml",
+            t.board
+        ));
+    }
     let (workspace_key, venv_key) = keys(loaded, workspace_revision);
     let plan = SyncPlan {
         board: cfg.target.board.trim().to_string(),
@@ -73,7 +81,6 @@ pub fn plan(loaded: &LoadedConfig, home: &ZemHome) -> Result<SyncPlan> {
         west_dir: venv::west_dir(home, &cfg.python.version),
         venv_name: venv_key.dir_name(),
         venv_dir: home.venv_dir(&venv_key),
-        venv_key,
         sdk_version: cfg.sdk.version.clone(),
         sdk_dir,
         lock,
@@ -102,7 +109,6 @@ impl SyncPlan {
         self.workspace_key = workspace_key;
         self.venv_name = venv_key.dir_name();
         self.venv_dir = home.venv_dir(&venv_key);
-        self.venv_key = venv_key;
         self.unresolved_branch = false;
     }
 
@@ -192,4 +198,26 @@ impl SyncPlan {
 
 pub fn short(sha: &str) -> &str {
     &sha[..sha.len().min(12)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warns_when_the_board_name_was_expanded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text = "schema = 1\n[project]\nname = \"p\"\n[zephyr]\nversion = \"v4.2.0\"\n[target]\nboard = \"esp32s3_devkitc\"\n";
+        std::fs::write(tmp.path().join("zem.toml"), text).unwrap();
+        let loaded = crate::config::load(tmp.path()).unwrap();
+        let home = ZemHome::new(tmp.path().join("zh"));
+        let plan = plan(&loaded, &home).unwrap();
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("was expanded to `esp32s3_devkitc/esp32s3/procpu`")),
+            "{:?}",
+            plan.warnings
+        );
+    }
 }

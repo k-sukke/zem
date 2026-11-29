@@ -9,6 +9,10 @@ use crate::platform;
 
 pub const ZEM_HOME_ENV: &str = "ZEM_HOME";
 
+/// Name prefix of an installed Zephyr SDK (`zephyr-sdk-<version>`), as the SDK's own
+/// archives name their top directory.
+pub const SDK_DIR_PREFIX: &str = "zephyr-sdk-";
+
 /// The single global root for everything zem downloads or builds outside a project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZemHome {
@@ -67,10 +71,6 @@ impl ZemHome {
         self.root.join("cache")
     }
 
-    pub fn git_cache_dir(&self) -> PathBuf {
-        self.cache_dir().join("git")
-    }
-
     pub fn uv_cache_dir(&self) -> PathBuf {
         self.cache_dir().join("uv")
     }
@@ -101,10 +101,6 @@ impl ZemHome {
         self.root.join("projects.json")
     }
 
-    pub fn config_path(&self) -> PathBuf {
-        self.root.join("config.toml")
-    }
-
     pub fn workspace_dir(&self, key: &WorkspaceKey) -> PathBuf {
         self.workspaces_dir().join(key.dir_name())
     }
@@ -114,7 +110,7 @@ impl ZemHome {
     }
 
     pub fn sdk_install_dir(&self, version: &str) -> PathBuf {
-        self.sdk_dir().join(format!("zephyr-sdk-{version}"))
+        self.sdk_dir().join(format!("{SDK_DIR_PREFIX}{version}"))
     }
 
     /// Verified release downloads waiting to be unpacked (sdk, uv).
@@ -145,8 +141,8 @@ mod tests {
     fn layout_is_rooted() {
         let home = ZemHome::new(PathBuf::from("zh"));
         assert_eq!(
-            home.git_cache_dir(),
-            Path::new("zh").join("cache").join("git")
+            home.uv_cache_dir(),
+            Path::new("zh").join("cache").join("uv")
         );
         assert_eq!(
             home.sdk_install_dir("0.17.4"),

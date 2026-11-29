@@ -5,10 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub use sanitize::{
-    DENY_EXACT, DENY_PREFIXES, is_denied, is_polluting_path_entry, is_python_env_bin,
-    is_strict_allowed,
-};
+pub use sanitize::{is_denied, is_polluting_path_entry, is_python_env_bin, is_strict_allowed};
 
 use crate::config::{EnvConfig, Isolation};
 use crate::home::ZemHome;
@@ -48,6 +45,13 @@ impl EnvBuilder {
     pub fn get(&self, key: impl AsRef<OsStr>) -> Option<&OsStr> {
         self.position(key.as_ref())
             .map(|i| self.vars[i].1.as_os_str())
+    }
+
+    /// `program` as this environment's PATH resolves it (PATHEXT applies on Windows).
+    pub fn which(&self, program: &str) -> Option<PathBuf> {
+        let path = self.get("PATH").unwrap_or(OsStr::new(""));
+        let cwd = std::env::current_dir().ok()?;
+        which::which_in(program, Some(path), cwd).ok()
     }
 
     pub fn set(&mut self, key: impl Into<OsString>, value: impl Into<OsString>) {

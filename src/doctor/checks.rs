@@ -44,11 +44,7 @@ pub fn collect(cwd: &Path) -> Report {
 /// Runners of the synced project's last build; nothing before a project is synced.
 fn flash_checks(cwd: &Path) -> Vec<Check> {
     match crate::session::Session::load(cwd) {
-        Ok(session) => {
-            let env = session.env();
-            let path = env.get("PATH").unwrap_or_default().to_os_string();
-            super::flash::checks(&session.build_dir(), session.board(), &path)
-        }
+        Ok(session) => super::flash::checks(&session.build_dir(), session.board(), &session.env()),
         Err(_) => Vec::new(),
     }
 }
@@ -308,11 +304,7 @@ fn sync_check(plan: &sync::SyncPlan, loaded: &LoadedConfig, home: &ZemHome) -> C
         Ok(Some(state)) => Check::new(
             Status::Ok,
             "sync",
-            format!(
-                "ready ({} / SDK {})",
-                state.workspace.key,
-                state.sdk.map(|s| s.key).unwrap_or_default()
-            ),
+            format!("ready ({} / SDK {})", state.workspace.key, state.sdk.key),
         ),
         Ok(None) => Check::new(Status::Info, "sync", "not synced yet").hint(Some("run `zem sync`")),
         Err(err) => Check::new(Status::Warn, "sync", err.to_string())

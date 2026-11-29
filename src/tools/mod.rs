@@ -1,4 +1,3 @@
-use std::ffi::OsStr;
 use std::fmt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -86,11 +85,9 @@ pub struct Probe {
 
 /// Find a tool in the PATH of a zem environment (not the host's), failing with an install hint.
 pub fn require_in_env(env: &EnvBuilder, spec: &ToolSpec) -> Result<PathBuf> {
-    let path = env.get("PATH").unwrap_or(OsStr::new(""));
-    let cwd = std::env::current_dir().map_err(ZemError::io("."))?;
     spec.candidates
         .iter()
-        .find_map(|candidate| which::which_in(candidate, Some(path), &cwd).ok())
+        .find_map(|candidate| env.which(candidate))
         .ok_or_else(|| ZemError::ToolNotFound {
             tool: spec.name,
             advice: platform::install_hint(spec.name).map(|hint| hint.to_string()),

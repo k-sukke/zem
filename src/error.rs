@@ -82,6 +82,15 @@ pub enum ZemError {
     )]
     CorruptState { path: PathBuf, message: String },
 
+    #[error("{} is not a usable archive: {message}", path.display())]
+    #[diagnostic(
+        code(zem::store::invalid_archive),
+        help(
+            "the archive passed its checksum, so the release is laid out differently than this zem expects; please report it"
+        )
+    )]
+    InvalidArchive { path: PathBuf, message: String },
+
     #[error("{} is corrupt: {message}", path.display())]
     #[diagnostic(
         code(zem::store::corrupt_registry),
@@ -236,6 +245,28 @@ impl ZemError {
     pub fn io(path: impl Into<PathBuf>) -> impl FnOnce(io::Error) -> ZemError {
         let path = path.into();
         move |source| ZemError::Io { path, source }
+    }
+
+    /// Put `hint` before the advice of a failed command when `applies` holds for its output
+    /// tail; any other error is returned unchanged.
+    pub fn with_command_hint(self, hint: &str, applies: impl FnOnce(&str) -> bool) -> ZemError {
+        match self {
+            ZemError::CommandFailed {
+                command,
+                status,
+                tail,
+                advice,
+            } if applies(&tail) => ZemError::CommandFailed {
+                command,
+                status,
+                tail,
+                advice: Some(match advice {
+                    Some(advice) => format!("{hint}; {advice}"),
+                    None => hint.to_string(),
+                }),
+            },
+            other => other,
+        }
     }
 }
 
