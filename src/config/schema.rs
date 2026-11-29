@@ -235,6 +235,14 @@ pub enum Isolation {
     Strict,
 }
 
+/// Requirement strings as zem compares and hashes them: trimmed, sorted, without duplicates.
+pub fn normalize_requirements(requirements: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = requirements.iter().map(|r| r.trim().to_string()).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// A relative path stored with `/` separators so the same zem.toml works on every OS.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]

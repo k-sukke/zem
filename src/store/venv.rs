@@ -78,14 +78,9 @@ pub fn build_packages(cfg: &Python) -> Vec<String> {
     if cfg.install_cmake_ninja {
         packages.extend(["cmake".to_string(), "ninja".to_string()]);
     }
-    let mut extras: Vec<String> = cfg
-        .extra_requirements
-        .iter()
-        .map(|r| r.trim().to_string())
-        .collect();
-    extras.sort();
-    extras.dedup();
-    packages.extend(extras);
+    packages.extend(crate::config::normalize_requirements(
+        &cfg.extra_requirements,
+    ));
     packages
 }
 

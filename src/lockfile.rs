@@ -82,13 +82,6 @@ pub fn write(root: &Path, lock: &Lockfile) -> Result<()> {
     fsutil::atomic_write(&path(root), format!("{HEADER}{body}").as_bytes())
 }
 
-fn normalized_extras(extras: &[String]) -> Vec<String> {
-    let mut extras: Vec<String> = extras.iter().map(|r| r.trim().to_string()).collect();
-    extras.sort();
-    extras.dedup();
-    extras
-}
-
 impl ZephyrLock {
     pub fn matches(&self, cfg: &ZemConfig) -> bool {
         normalize_git_url(&self.url) == normalize_git_url(&cfg.zephyr.url)
@@ -101,7 +94,7 @@ impl PythonLock {
         PythonLock {
             version: cfg.version.trim().to_string(),
             install_cmake_ninja: cfg.install_cmake_ninja,
-            extra_requirements: normalized_extras(&cfg.extra_requirements),
+            extra_requirements: crate::config::normalize_requirements(&cfg.extra_requirements),
             packages,
         }
     }
@@ -109,7 +102,8 @@ impl PythonLock {
     pub fn matches(&self, cfg: &Python) -> bool {
         self.version == cfg.version.trim()
             && self.install_cmake_ninja == cfg.install_cmake_ninja
-            && self.extra_requirements == normalized_extras(&cfg.extra_requirements)
+            && self.extra_requirements
+                == crate::config::normalize_requirements(&cfg.extra_requirements)
     }
 }
 
