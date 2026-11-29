@@ -115,7 +115,7 @@ pub fn unique_roots<T>(
     roots: impl IntoIterator<Item = (T, PathBuf)>,
     zephyr_base: &Path,
 ) -> Result<Vec<(T, PathBuf)>, BoardError> {
-    let identity = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let identity = |p: &Path| crate::platform::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let mut seen = vec![identity(zephyr_base)];
     let mut unique = Vec::new();
     for (key, root) in roots {
@@ -821,13 +821,14 @@ mod tests {
         assert_eq!(roots[0].0, ".");
     }
 
-    #[cfg(unix)]
     #[test]
     fn survives_symlink_cycles() {
         let project = tempfile::tempdir().unwrap();
         write(project.path(), CUSTOM_BOARD);
         let boards = project.path().join("boards");
-        std::os::unix::fs::symlink(&boards, boards.join("acme/loop")).unwrap();
+        if crate::platform::symlink_dir(&boards, &boards.join("acme/loop")).is_err() {
+            return; // Windows without the symlink privilege
+        }
         let found = board_in(project.path(), "acme_sensor").unwrap();
         assert_eq!(found.name, "acme_sensor");
     }

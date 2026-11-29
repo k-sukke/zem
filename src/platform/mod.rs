@@ -141,6 +141,12 @@ pub fn to_cmake_path(p: &Path) -> String {
     imp::to_cmake_path(p)
 }
 
+/// Create a directory symlink. On Windows this needs Developer Mode or admin rights.
+#[cfg(test)]
+pub fn symlink_dir(target: &Path, link: &Path) -> io::Result<()> {
+    imp::symlink_dir(target, link)
+}
+
 /// Canonicalize without producing `\\?\` verbatim paths on Windows.
 pub fn canonicalize(p: &Path) -> io::Result<PathBuf> {
     dunce::canonicalize(p)
