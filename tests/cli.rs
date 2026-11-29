@@ -744,6 +744,24 @@ mod synced {
 }
 
 #[test]
+fn west_update_is_left_to_sync() {
+    let sb = Sandbox::new();
+    sb.init("esp32c3_devkitm");
+    for args in [
+        &["west", "update"][..],
+        &["west", "-v", "update", "-k"],
+        &["west", "init"],
+    ] {
+        sb.zem()
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("is managed by zem"))
+            .stderr(predicate::str::contains("zem sync"));
+    }
+}
+
+#[test]
 fn west_without_sync_points_to_sync() {
     let sb = Sandbox::new();
     sb.init("esp32c3_devkitm");

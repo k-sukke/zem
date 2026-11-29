@@ -14,6 +14,14 @@ pub const DENY_EXACT: &[&str] = &[
     "OPENOCD_SCRIPTS",
     "GNUARMEMB_TOOLCHAIN_PATH",
     "CROSS_COMPILE",
+    // Point git at another repository: set inside git hooks, they would redirect every git
+    // command west runs.
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
 ];
 
 pub fn is_denied(key: &OsStr) -> bool {
@@ -37,6 +45,21 @@ pub fn is_denied(key: &OsStr) -> bool {
 /// them, so strict mode keeps them like `[env].passthrough` would.
 const RUNNER_ENV_VARS: &[&str] = &["ESPTOOL_PORT", "PYOCD_DAPARG", "BMP_GDB_SERIAL", "T32_DIR"];
 
+/// What git needs to reach private repositories (SSH agents and commands, credential helpers
+/// and prompts, git configuration from the environment). Kept in strict mode on every OS.
+const GIT_AUTH_ENV_VARS: &[&str] = &[
+    "SSH_AUTH_SOCK",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_SSH_VARIANT",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "SSH_ASKPASS_REQUIRE",
+    "GIT_TERMINAL_PROMPT",
+    "GCM_*",
+    "GIT_CONFIG_*",
+];
+
 /// Kept in `[env].isolation = "strict"` mode (besides PATH and `[env].passthrough`).
 /// A trailing `*` in the platform table matches a prefix.
 pub fn is_strict_allowed(key: &OsStr) -> bool {
@@ -46,6 +69,7 @@ pub fn is_strict_allowed(key: &OsStr) -> bool {
     platform::strict_env_allowlist()
         .iter()
         .chain(RUNNER_ENV_VARS)
+        .chain(GIT_AUTH_ENV_VARS)
         .any(|entry| match entry.strip_suffix('*') {
             Some(prefix) => key
                 .get(..prefix.len())
@@ -83,6 +107,23 @@ pub fn is_python_env_bin(entry: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_keeps_git_authentication() {
+        for key in [
+            "SSH_AUTH_SOCK",
+            "GIT_SSH_COMMAND",
+            "GIT_ASKPASS",
+            "GCM_INTERACTIVE",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_KEY_0",
+        ] {
+            assert!(is_strict_allowed(OsStr::new(key)), "{key}");
+        }
+        assert!(!is_strict_allowed(OsStr::new("GIT_DIR")));
+        assert!(is_denied(OsStr::new("GIT_DIR")) && is_denied(OsStr::new("GIT_WORK_TREE")));
+        assert!(!is_denied(OsStr::new("GIT_SSH_COMMAND")));
+    }
 
     #[test]
     fn strict_keeps_runner_settings() {

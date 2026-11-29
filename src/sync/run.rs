@@ -207,6 +207,33 @@ fn requirements(loaded: &LoadedConfig, modules: &[ZephyrModule]) -> Result<(Vec<
     Ok((paths, sha256_hex(digest.as_bytes())))
 }
 
+/// The module names whose blobs to fetch, for the projects `[blobs].accept` lists. Each must
+/// be a project of the workspace whose module.yml has blobs.
+fn accepted_blob_modules(
+    accept: &[String],
+    ws: &WorkspaceState,
+    modules: &[ZephyrModule],
+) -> Result<Vec<String>> {
+    accept
+        .iter()
+        .map(|project| {
+            let reason = if !ws.projects.contains_key(project) {
+                "which is not a project of the resolved west.yml"
+            } else {
+                match modules.iter().find(|m| &m.project == project) {
+                    None => "which has no zephyr/module.yml",
+                    Some(m) if !m.has_blobs => "whose zephyr/module.yml lists no blobs",
+                    Some(m) => return Ok(m.name.clone()),
+                }
+            };
+            Err(ZemError::BlobModule {
+                module: project.clone(),
+                reason: reason.to_string(),
+            })
+        })
+        .collect()
+}
+
 /// The modules' board roots that hold `boards/`, as (project, canonical root), leaving out
 /// roots already searched (`searched`, and Zephyr itself) however they are spelled.
 fn module_board_roots(
@@ -531,14 +558,9 @@ fn run_steps(
     });
 
     steps.begin("Binary blobs");
-    for module in &cfg.blobs.accept {
-        if !ws.projects.contains_key(module) {
-            return Err(ZemError::BlobModule {
-                module: module.clone(),
-                reason: "which is not a project of the resolved west.yml".to_string(),
-            });
-        }
-    }
+    // `west blobs` takes module names (module.yml `name:`), which may differ from the
+    // project names that [blobs].accept lists.
+    let blob_modules = accepted_blob_modules(&cfg.blobs.accept, &ws, &modules)?;
     let mut blob_env = env.clone();
     blob_env.set("ZEPHYR_BASE", &ws.zephyr_base);
     // The project venv's west, not the shared one: `west blobs` needs Zephyr's requirements
@@ -550,7 +572,7 @@ fn run_steps(
         env: &blob_env,
         runner: &runner,
     }
-    .ensure_blobs(&cfg.blobs.accept, opts.update)?;
+    .ensure_blobs(&blob_modules, opts.update)?;
     steps.done(if cfg.blobs.accept.is_empty() {
         "none accepted".to_string()
     } else if fetched.is_empty() {
@@ -708,6 +730,45 @@ mod tests {
             roots[1].1,
             platform::canonicalize(&ws.join("shared")).unwrap()
         );
+    }
+
+    #[test]
+    fn accepted_blobs_must_be_modules_with_blobs() {
+        let project = |name: &str| {
+            (
+                name.to_string(),
+                crate::store::workspace::WorkspaceProject {
+                    url: String::new(),
+                    commit: String::new(),
+                    path: PathBuf::from(name),
+                },
+            )
+        };
+        let ws = WorkspaceState {
+            zephyr_base: PathBuf::from("zephyr"),
+            projects: ["zephyr", "hal_espressif", "lib", "plain"]
+                .map(project)
+                .into_iter()
+                .collect(),
+            created: false,
+        };
+        let mut hal = module("hal_espressif", Path::new("hal"), None);
+        hal.name = "espressif".into();
+        hal.has_blobs = true;
+        let modules = [hal, module("lib", Path::new("lib"), None)];
+        let accept = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+            accepted_blob_modules(&names, &ws, &modules)
+        };
+        assert_eq!(accept(&["hal_espressif"]).unwrap(), ["espressif"]);
+        for (name, reason) in [
+            ("nope", "not a project"),
+            ("plain", "no zephyr/module.yml"),
+            ("lib", "lists no blobs"),
+        ] {
+            let err = accept(&[name]).unwrap_err().to_string();
+            assert!(err.contains(reason), "{name}: {err}");
+        }
     }
 
     #[test]

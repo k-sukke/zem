@@ -47,7 +47,29 @@ fn hand_over(cmd: std::process::Command) -> Result<ExitCode> {
     Err(platform::run_replacing(cmd))
 }
 
+/// West commands that change which projects the shared workspace has. zem owns them: the
+/// workspace is shared with every project whose manifest is the same.
+const MANAGED_WEST_COMMANDS: &[&str] = &["update", "init"];
+
+/// The west command in `args`, after west's own options (`-v`, `-z <base>`, ...).
+fn west_command(args: &[String]) -> Option<&str> {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-z" | "--zephyr-base" => {
+                args.next();
+            }
+            a if a.starts_with('-') => {}
+            a => return Some(a),
+        }
+    }
+    None
+}
+
 pub fn west(ctx: &Context, args: WestArgs) -> Result<ExitCode> {
+    if let Some(command) = west_command(&args.args).filter(|c| MANAGED_WEST_COMMANDS.contains(c)) {
+        return Err(ZemError::WestManaged(command.to_string()));
+    }
     let session = open(ctx, "zem west")?;
     let env = session.env();
     let mut cmd = session.west_command(&env);
@@ -140,4 +162,24 @@ pub fn run(ctx: &Context, args: RunArgs) -> Result<ExitCode> {
     let mut cmd = env.command(program);
     cmd.args(rest.iter().map(OsString::from));
     hand_over(cmd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn finds_the_west_command_after_global_options() {
+        assert_eq!(west_command(&args(&["update"])), Some("update"));
+        assert_eq!(west_command(&args(&["-v", "update", "-k"])), Some("update"));
+        assert_eq!(
+            west_command(&args(&["-z", "/z", "build", "-p"])),
+            Some("build")
+        );
+        assert_eq!(west_command(&args(&["--help"])), None);
+    }
 }
