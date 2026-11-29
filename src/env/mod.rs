@@ -5,10 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub use sanitize::{
-    is_denied, is_polluting_path_entry, is_python_env_bin,
-    is_strict_allowed,
-};
+pub use sanitize::{is_denied, is_polluting_path_entry, is_python_env_bin, is_strict_allowed};
 
 use crate::config::{EnvConfig, Isolation};
 use crate::home::ZemHome;

@@ -291,24 +291,11 @@ pub fn ensure_project(
 /// An install against zem.lock's pins fails when the requirements moved on (a newer Zephyr
 /// or zem asks for packages the pins exclude); re-resolving is the way out.
 fn pin_hint(err: ZemError) -> ZemError {
-    match err {
-        ZemError::CommandFailed {
-            command,
-            status,
-            tail,
-            advice,
-        } if tail.contains(UNSATISFIABLE) => ZemError::CommandFailed {
-            command,
-            status,
-            tail,
-            advice: Some(format!(
-                "zem.lock pins Python packages that conflict with the current requirements; \
-                 run `zem sync --update` to re-resolve them{}",
-                advice.map(|a| format!("; {a}")).unwrap_or_default()
-            )),
-        },
-        other => other,
-    }
+    err.with_command_hint(
+        "zem.lock pins Python packages that conflict with the current requirements; \
+         run `zem sync --update` to re-resolve them",
+        |tail| tail.contains(UNSATISFIABLE),
+    )
 }
 
 /// What uv prints when the requirements and constraints cannot be resolved together.

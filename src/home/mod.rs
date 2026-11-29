@@ -136,7 +136,10 @@ mod tests {
     #[test]
     fn layout_is_rooted() {
         let home = ZemHome::new(PathBuf::from("zh"));
-        assert_eq!(home.uv_cache_dir(), Path::new("zh").join("cache").join("uv"));
+        assert_eq!(
+            home.uv_cache_dir(),
+            Path::new("zh").join("cache").join("uv")
+        );
         assert_eq!(
             home.sdk_install_dir("0.17.4"),
             Path::new("zh").join("sdk").join("zephyr-sdk-0.17.4")
