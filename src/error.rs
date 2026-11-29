@@ -82,6 +82,15 @@ pub enum ZemError {
     )]
     CorruptState { path: PathBuf, message: String },
 
+    #[error("{} is not a usable archive: {message}", path.display())]
+    #[diagnostic(
+        code(zem::store::invalid_archive),
+        help(
+            "the download may be damaged or the release layout changed; run `zem sync` again, and report it if it persists"
+        )
+    )]
+    InvalidArchive { path: PathBuf, message: String },
+
     #[error("{} is corrupt: {message}", path.display())]
     #[diagnostic(
         code(zem::store::corrupt_registry),

@@ -14,11 +14,10 @@ use super::{STAGING_LOCK_FILE, STAGING_PREFIX};
 use crate::config::CONFIG_FILE_NAME;
 use crate::error::{Result, ZemError};
 use crate::fsutil;
-use crate::home::ZemHome;
+use crate::home::{SDK_DIR_PREFIX, ZemHome};
 use crate::project::{PROJECT_STATE_DIR, ProjectState, STATE_FILE};
 use crate::store::FileLock;
 
-const SDK_DIR_PREFIX: &str = "zephyr-sdk-";
 /// Staging prefix used by older zem versions during SDK extraction.
 const LEGACY_EXTRACT_PREFIX: &str = ".zem-extract-";
 /// Staging directories younger than this may belong to a sync that is still running.

@@ -9,6 +9,10 @@ use crate::platform;
 
 pub const ZEM_HOME_ENV: &str = "ZEM_HOME";
 
+/// Name prefix of an installed Zephyr SDK (`zephyr-sdk-<version>`), as the SDK's own
+/// archives name their top directory.
+pub const SDK_DIR_PREFIX: &str = "zephyr-sdk-";
+
 /// The single global root for everything zem downloads or builds outside a project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZemHome {
@@ -106,7 +110,7 @@ impl ZemHome {
     }
 
     pub fn sdk_install_dir(&self, version: &str) -> PathBuf {
-        self.sdk_dir().join(format!("zephyr-sdk-{version}"))
+        self.sdk_dir().join(format!("{SDK_DIR_PREFIX}{version}"))
     }
 
     /// Verified release downloads waiting to be unpacked (sdk, uv).

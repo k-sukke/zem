@@ -76,9 +76,9 @@ fn install_archive(home: &ZemHome, archive: &Path, target: &str) -> Result<()> {
     let top = [unpacked.join(format!("uv-{target}")), unpacked]
         .into_iter()
         .find(|dir| dir.join(&uv).is_file())
-        .ok_or_else(|| ZemError::CorruptState {
+        .ok_or_else(|| ZemError::InvalidArchive {
             path: archive.to_path_buf(),
-            message: format!("archive does not contain `{}`", uv.to_string_lossy()),
+            message: format!("it does not contain `{}`", uv.to_string_lossy()),
         })?;
     let dest = home.uv_dir(UV_VERSION);
     fsutil::remove_dir_all_if_exists(&dest)?;
@@ -188,7 +188,7 @@ mod tests {
         let archive = fake_release(tmp.path(), "test-target");
         assert!(matches!(
             install_archive(&home, &archive, "other-target"),
-            Err(ZemError::CorruptState { .. })
+            Err(ZemError::InvalidArchive { .. })
         ));
         assert!(!home.uv_bin(UV_VERSION).exists());
     }
