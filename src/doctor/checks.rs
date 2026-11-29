@@ -350,20 +350,17 @@ fn project_checks(project: crate::Result<LoadedConfig>) -> Vec<Check> {
                 .flatten()
                 .filter(|s| s.config_hash == loaded.content_hash)
                 .map(|s| s.target);
-            // The tree decides, as in sync; the static guess only stands in before a sync.
-            let summary = |soc: &dyn std::fmt::Display, arch, toolchains: &[String]| {
-                format!("{soc} / {arch} → {}", toolchains.join(", "))
-            };
-            let (board, target) = match (synced, &plan.target) {
-                (Some(s), _) => (
+            let (board, target) = match synced {
+                Some(s) => (
                     s.board.clone(),
-                    Some(summary(&s.soc, s.arch, &s.toolchains)),
+                    Some(format!(
+                        "{} / {} → {}",
+                        s.soc,
+                        s.arch,
+                        s.toolchains.join(", ")
+                    )),
                 ),
-                (None, Some(t)) => (
-                    t.board.clone(),
-                    Some(summary(&t.soc, t.arch, &t.toolchains)),
-                ),
-                (None, None) => (plan.board.clone(), None),
+                None => (plan.board.clone(), None),
             };
             checks.push(Check::new(Status::Ok, "board", board));
             checks.push(match target {

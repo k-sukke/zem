@@ -191,7 +191,7 @@ zem west espressif monitor -d   # serial monitor with backtrace decoding; exit w
 arguments through unchanged. zem does not wrap or translate west commands; instead it gives west a project-specific
 configuration (`.zem/west-config`, through `WEST_CONFIG_LOCAL`) with:
 
-- `build.board` — the board from `zem.toml`
+- `build.board` — the board from `zem.toml`, as `zem sync` resolved it (with the default CPU cluster added)
 - `manifest.project-filter` — only this project's modules are active in the shared workspace, so they are the only
   ones Zephyr builds with
 - `build.dir-fmt` — `[build].dir`, so `west flash` and `west espressif monitor` find the build too

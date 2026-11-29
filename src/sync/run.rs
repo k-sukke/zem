@@ -242,11 +242,9 @@ fn run_steps(
         (true, false) => format!("{ws_key}: added {}", ws.added.join(", ")),
     });
 
-    // The tree is the source of truth for the board. Boards zem could not resolve from the
-    // name alone are found here, and their HAL is added to the workspace afterwards.
+    // Every board is looked up here, in the fetched tree and the project's board roots; its
+    // HAL (and the architecture's modules) are then added to the workspace.
     steps.begin("Board");
-    // Resolve what zem.toml says, not the statically expanded name, so a wrong static guess
-    // cannot override the tree.
     let (board_roots, root_paths): (Vec<_>, Vec<PathBuf>) = board_yml::unique_roots(
         // The project first when its boards/ defines a board, then [target].board_roots;
         // unique_roots drops repeats (by directory, so `.` and `./.` are one root).
@@ -269,27 +267,15 @@ fn run_steps(
         cfg.target.arch,
         &cfg.zephyr.version,
     )?;
-    if let Some(expected) = plan.target.as_ref().filter(|t| t.soc != target.soc) {
-        eprintln!(
-            "{} zem expected SoC {} for `{}`, but the Zephyr tree says {}; using {}",
-            style("warning:").yellow().bold(),
-            expected.soc,
-            plan.board,
-            target.soc,
-            target.soc
-        );
-    }
     let modules = project_modules(cfg, Some(&target));
     let mut board_detail = format!("{} ({} / {})", target.board, target.soc, target.arch);
-    if let Some(dir) = target
-        .board_dir
-        .as_deref()
-        .filter(|d| !d.starts_with(&ws.zephyr_base))
-    {
+    if !target.board_dir.starts_with(&ws.zephyr_base) {
+        let dir = &target.board_dir;
         let shown = dir.strip_prefix(&loaded.root).unwrap_or(dir);
         board_detail.push_str(&format!(", custom board in {}", shown.display()));
     }
-    if !modules.is_subset(&plan.modules) {
+    // Only a module the shared workspace lacks needs another (additive) west update.
+    if modules.iter().any(|m| !ws.projects.contains_key(m)) {
         ws = workspace.ensure(&modules, false)?;
         if !ws.added.is_empty() {
             board_detail.push_str(&format!(", added {}", ws.added.join(", ")));

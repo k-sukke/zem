@@ -1,5 +1,5 @@
 use super::ZemConfig;
-use crate::board::{self, ResolvedTarget};
+use crate::board::BoardId;
 use crate::error::{Result, ZemError};
 
 pub const SUPPORTED_SCHEMA: u32 = 1;
@@ -58,8 +58,6 @@ pub fn classify_revision(rev: &str) -> RevisionKind {
 
 #[derive(Debug, Clone)]
 pub struct Validated {
-    /// `None` when the board can only be resolved from the Zephyr tree, during sync.
-    pub target: Option<ResolvedTarget>,
     pub revision: RevisionKind,
     pub warnings: Vec<String>,
 }
@@ -129,13 +127,10 @@ pub fn validate(cfg: &ZemConfig) -> Result<Validated> {
         return Err(ZemError::ConfigInvalid { problems });
     }
 
-    let target = board::resolve_static(&cfg.target.board, cfg.target.arch)?;
+    // Only the form of the name: the board itself is looked up in the Zephyr tree by sync.
+    BoardId::parse(&cfg.target.board)?;
 
-    Ok(Validated {
-        target,
-        revision,
-        warnings,
-    })
+    Ok(Validated { revision, warnings })
 }
 
 fn is_name(s: &str) -> bool {
@@ -233,26 +228,16 @@ mod tests {
     }
 
     #[test]
-    fn warns_on_branch_and_normalizes() {
-        // The expansion itself is reported by the sync plan, not here.
+    fn warns_on_branch() {
         let v = validate(&config("esp32s3_devkitc", "main")).unwrap();
         assert_eq!(v.warnings.len(), 1, "{:?}", v.warnings);
-        let t = v.target.unwrap();
-        assert_eq!(t.board, "esp32s3_devkitc/esp32s3/procpu");
-        assert_eq!(t.normalized_from.as_deref(), Some("esp32s3_devkitc"));
     }
 
     #[test]
-    fn defers_boards_it_cannot_resolve() {
-        let v = validate(&config("m5stack_atoms3", "v4.2.0")).unwrap();
-        assert!(v.target.is_none());
-        assert!(v.warnings.is_empty(), "{:?}", v.warnings);
-    }
-
-    #[test]
-    fn leaves_socs_outside_the_tables_to_sync() {
-        let v = validate(&config("nrf52840dk/nrf52840", "v4.2.0")).unwrap();
-        assert!(v.target.is_none());
+    fn checks_only_the_form_of_the_board_name() {
+        // Any well-formed name passes; sync looks it up in the tree.
+        assert!(validate(&config("nrf52840dk/nrf52840", "v4.2.0")).is_ok());
+        assert!(validate(&config("my board", "v4.2.0")).is_err());
     }
 
     #[test]

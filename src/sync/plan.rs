@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use crate::board::ResolvedTarget;
 use crate::config::{LoadedConfig, RevisionKind, SdkVersion, validate};
 use crate::error::Result;
 use crate::home::{VenvKey, WorkspaceKey, ZemHome};
@@ -18,10 +17,8 @@ pub struct SyncPlan {
     pub zem_home: PathBuf,
     /// The board as written in zem.toml.
     pub board: String,
-    /// `None` until sync resolves the board from the Zephyr tree.
-    pub target: Option<ResolvedTarget>,
-    /// Modules known before the workspace exists. Sync adds the HAL of a target it resolves
-    /// from the tree.
+    /// Modules zem.toml asks for. Sync adds the board's HAL (and its architecture's modules)
+    /// once it has resolved the board from the Zephyr tree.
     pub modules: BTreeSet<String>,
     pub workspace_key: WorkspaceKey,
     pub workspace_dir: PathBuf,
@@ -41,7 +38,7 @@ pub struct SyncPlan {
 
 pub fn plan(loaded: &LoadedConfig, home: &ZemHome) -> Result<SyncPlan> {
     let cfg = &loaded.config;
-    let mut validated = validate(cfg)?;
+    let validated = validate(cfg)?;
     let project = ProjectDir::new(&loaded.root, home)?;
     let lock = lockfile::read(&loaded.root)?;
 
@@ -59,21 +56,11 @@ pub fn plan(loaded: &LoadedConfig, home: &ZemHome) -> Result<SyncPlan> {
         SdkVersion::Auto => None,
     };
 
-    // `zem init` writes the expanded name itself, so only an existing zem.toml hears this.
-    if let Some(t) = &validated.target
-        && let Some(original) = &t.normalized_from
-    {
-        validated.warnings.push(format!(
-            "board `{original}` was expanded to `{}`; consider writing the full name in zem.toml",
-            t.board
-        ));
-    }
     let (workspace_key, venv_key) = keys(loaded, workspace_revision);
     let plan = SyncPlan {
         board: cfg.target.board.trim().to_string(),
-        modules: project_modules(cfg, validated.target.as_ref()),
+        modules: project_modules(cfg, None),
         zem_home: home.root().to_path_buf(),
-        target: validated.target,
         project,
         workspace_dir: home.workspace_dir(&workspace_key),
         workspace_key,
@@ -133,50 +120,22 @@ impl SyncPlan {
         };
         let rows = [
             ("project", self.project.root().display().to_string()),
+            ("board", self.board.clone()),
             (
-                "board",
-                self.target
-                    .as_ref()
-                    .map_or(self.board.clone(), |t| t.board.clone()),
-            ),
-            (
-                "soc / arch",
-                match &self.target {
-                    Some(t) => format!("{} / {} (via {})", t.soc, t.arch, t.source.describe()),
-                    None => format!(
-                        "resolved from the Zephyr tree during sync (supported: {})",
-                        crate::vendor::supported()
-                    ),
-                },
-            ),
-            (
-                "toolchains",
-                self.target.as_ref().map_or_else(
-                    || "after the board is resolved".to_string(),
-                    |t| t.toolchains.join(", "),
+                "target",
+                format!(
+                    "resolved from the Zephyr tree during sync (supported: {})",
+                    crate::vendor::supported()
                 ),
             ),
             (
                 "modules",
-                match &self.target {
-                    Some(t) if !t.arch.modules().is_empty() => modules
-                        .iter()
-                        .copied()
-                        .chain([format!(
-                            "{} modules the Zephyr release has (added during sync)",
-                            t.arch
-                        )
-                        .as_str()])
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    Some(_) => modules.join(", "),
-                    None => modules
-                        .iter()
-                        .copied()
-                        .chain(["the board's HAL (added during sync)"])
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                },
+                modules
+                    .iter()
+                    .copied()
+                    .chain(["the board's HAL (added during sync)"])
+                    .collect::<Vec<_>>()
+                    .join(", "),
             ),
             ("ZEM_HOME", self.zem_home.display().to_string()),
             ("workspace", workspace),
@@ -205,19 +164,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn warns_when_the_board_name_was_expanded() {
+    fn leaves_the_board_to_sync() {
         let tmp = tempfile::tempdir().unwrap();
-        let text = "schema = 1\n[project]\nname = \"p\"\n[zephyr]\nversion = \"v4.2.0\"\n[target]\nboard = \"esp32s3_devkitc\"\n";
+        let text = "schema = 1\n[project]\nname = \"p\"\n[zephyr]\nversion = \"v4.2.0\"\n[target]\nboard = \"esp32s3_devkitc\"\n[modules]\nfeatures = [\"mbedtls\"]\n";
         std::fs::write(tmp.path().join("zem.toml"), text).unwrap();
         let loaded = crate::config::load(tmp.path()).unwrap();
         let home = ZemHome::new(tmp.path().join("zh"));
         let plan = plan(&loaded, &home).unwrap();
+        assert_eq!(plan.board, "esp32s3_devkitc");
+        // The HAL comes from the tree; only what zem.toml names is known up front.
+        assert_eq!(plan.modules.iter().collect::<Vec<_>>(), ["mbedtls"]);
         assert!(
-            plan.warnings
-                .iter()
-                .any(|w| w.contains("was expanded to `esp32s3_devkitc/esp32s3/procpu`")),
-            "{:?}",
-            plan.warnings
+            plan.render()
+                .contains("resolved from the Zephyr tree during sync")
         );
     }
 }

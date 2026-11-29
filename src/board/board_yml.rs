@@ -1,6 +1,6 @@
 //! Resolve a board from the Zephyr tree and the project's board roots (HWMv2 `board.yml`,
-//! `soc.yml` and twister metadata), once a workspace exists. Sync resolves what zem.toml says
-//! here; the static guess from the board name only plans the first workspace update.
+//! `soc.yml` and twister metadata), once a workspace exists. This is the only place zem
+//! learns a board's SoC, architecture and toolchain.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::resolve::{build, check_arch};
-use super::{Arch, BoardError, BoardId, ResolutionSource, ResolvedTarget};
+use super::{Arch, BoardError, BoardId, ResolvedTarget};
 use crate::vendor;
 
 #[derive(Debug, Deserialize)]
@@ -386,15 +386,13 @@ pub fn resolve(
         }
     };
     let mut resolved = build(
-        input,
         &target,
+        board.dir,
         vendor,
         &soc.name,
         arch,
         info.and_then(|i| i.toolchain),
-        ResolutionSource::BoardYml,
     )?;
-    resolved.board_dir = Some(board.dir);
     let available = manifest_projects(zephyr_base);
     resolved.hal_modules.extend(
         arch.modules()
@@ -538,13 +536,9 @@ mod tests {
         for input in ["esp32s3_devkitc", "esp32s3_devkitc/esp32s3"] {
             let t = check(tree.path(), input).unwrap();
             assert_eq!(t.board, "esp32s3_devkitc/esp32s3/procpu");
-            assert_eq!(t.normalized_from.as_deref(), Some(input));
         }
         let t = check(tree.path(), "esp32c3_devkitm").unwrap();
-        assert_eq!(
-            (t.board.as_str(), t.normalized_from),
-            ("esp32c3_devkitm", None)
-        );
+        assert_eq!(t.board, "esp32c3_devkitm");
     }
 
     #[test]
@@ -557,7 +551,6 @@ mod tests {
         assert_eq!(t.soc.as_str(), "esp32s3");
         assert_eq!(t.toolchains, ["xtensa-espressif_esp32s3_zephyr-elf"]);
         assert_eq!(t.hal_modules, ["hal_espressif"]);
-        assert_eq!(t.source, ResolutionSource::BoardYml);
     }
 
     #[test]
@@ -749,13 +742,10 @@ mod tests {
         assert_eq!(t.soc.as_str(), "esp32c3");
         assert_eq!(t.arch, Arch::Riscv);
         assert_eq!(t.hal_modules, ["hal_espressif"]);
-        assert_eq!(
-            t.board_dir.as_deref(),
-            Some(project.path().join("boards/acme/acme_sensor").as_path())
-        );
+        assert_eq!(t.board_dir, project.path().join("boards/acme/acme_sensor"));
         // Zephyr boards still resolve, from Zephyr.
         let t = resolve(tree.path(), &roots, "esp32c3_devkitm", None, "v4.2.0").unwrap();
-        assert!(t.board_dir.unwrap().starts_with(tree.path()));
+        assert!(t.board_dir.starts_with(tree.path()));
         // Without the project root the custom board is unknown.
         assert!(matches!(
             check(tree.path(), "acme_sensor"),
@@ -899,5 +889,16 @@ mod tests {
         .unwrap();
         let t = check(tree.path(), "rpi_pico").unwrap();
         assert_eq!(t.hal_modules, ["hal_rpi_pico", "cmsis"]);
+    }
+
+    #[test]
+    fn rejects_a_soc_the_board_does_not_have() {
+        let tree = fixtures::zephyr_tree();
+        match check(tree.path(), "esp32s3_devkitc/esp32/procpu") {
+            Err(BoardError::SocNotOnBoard { soc, available, .. }) => {
+                assert_eq!((soc.as_str(), available.as_str()), ("esp32", "esp32s3"));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

@@ -19,10 +19,10 @@ pub struct VendorProfile {
     /// Directory under Zephyr's `soc/` that holds this vendor's SoCs. Any SoC defined there
     /// belongs to the vendor, listed in `socs` or not.
     pub soc_dir: &'static str,
-    /// SoCs zem knows before a Zephyr tree exists, and per-SoC exceptions (toolchain,
-    /// default cluster). Not every SoC of the vendor.
+    /// Per-SoC exceptions (toolchain, default cluster, arch fallback). Not every SoC of the
+    /// vendor: the vendor of a SoC is whoever owns its `soc/<dir>/`.
     pub socs: &'static [SocInfo],
-    /// Boards offered by `zem init` and resolvable without a Zephyr tree; not every board.
+    /// Boards `zem init` offers in its list; not every board.
     pub boards: &'static [KnownBoard],
     /// West projects every target of this vendor builds with.
     pub hal_modules: &'static [&'static str],
@@ -50,17 +50,10 @@ impl VendorProfile {
     pub fn soc(&self, name: &str) -> Option<&'static SocInfo> {
         self.socs.iter().find(|soc| soc.name == name)
     }
-
-    /// Full `west build -b` target of one of this vendor's known boards.
-    pub fn board_target(&self, board: &KnownBoard) -> String {
-        match self.soc(board.soc).and_then(SocInfo::default_qualifiers) {
-            Some(q) => format!("{}/{q}", board.name),
-            None => board.name.to_string(),
-        }
-    }
 }
 
-/// What zem knows about a SoC before a Zephyr tree is available.
+/// Per-SoC facts the Zephyr tree does not state: the Xtensa toolchain, the main CPU cluster,
+/// and the architecture for boards without twister metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SocInfo {
     pub name: &'static str,
@@ -72,18 +65,10 @@ pub struct SocInfo {
     pub default_cpucluster: Option<&'static str>,
 }
 
-impl SocInfo {
-    /// `soc/cluster` qualifiers appended to a bare board name, if the SoC needs them.
-    pub fn default_qualifiers(&self) -> Option<String> {
-        self.default_cpucluster
-            .map(|cluster| format!("{}/{cluster}", self.name))
-    }
-}
-
+/// A board `zem init` offers in its list. Any other Zephyr board can be typed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KnownBoard {
     pub name: &'static str,
-    pub soc: &'static str,
     pub description: &'static str,
 }
 
@@ -146,26 +131,8 @@ const fn soc(
     }
 }
 
-const fn board(name: &'static str, soc: &'static str, description: &'static str) -> KnownBoard {
-    KnownBoard {
-        name,
-        soc,
-        description,
-    }
-}
-
-/// The vendor and entry of a SoC name.
-pub fn find_soc(name: &str) -> Option<(&'static VendorProfile, &'static SocInfo)> {
-    VENDORS
-        .iter()
-        .find_map(|v| v.soc(name).map(|soc| (*v, soc)))
-}
-
-/// The vendor and entry of a known board name.
-pub fn find_board(name: &str) -> Option<(&'static VendorProfile, &'static KnownBoard)> {
-    VENDORS
-        .iter()
-        .find_map(|v| v.boards.iter().find(|b| b.name == name).map(|b| (*v, b)))
+const fn board(name: &'static str, description: &'static str) -> KnownBoard {
+    KnownBoard { name, description }
 }
 
 /// The vendor owning `soc/<dir>/` of the Zephyr tree.
@@ -182,27 +149,8 @@ pub fn supported() -> String {
         .join(", ")
 }
 
-pub fn known_boards() -> impl Iterator<Item = (&'static VendorProfile, &'static KnownBoard)> {
-    VENDORS
-        .iter()
-        .flat_map(|v| v.boards.iter().map(move |b| (*v, b)))
-}
-
-/// Longest SoC name that the board name equals or starts with followed by `_`
-/// (so `esp32s3_devkitc` maps to esp32s3, not esp32).
-pub fn soc_from_board_prefix(
-    board_name: &str,
-) -> Option<(&'static VendorProfile, &'static SocInfo)> {
-    VENDORS
-        .iter()
-        .flat_map(|v| v.socs.iter().map(move |soc| (*v, soc)))
-        .filter(|(_, soc)| {
-            board_name == soc.name
-                || board_name
-                    .strip_prefix(soc.name)
-                    .is_some_and(|rest| rest.starts_with('_'))
-        })
-        .max_by_key(|(_, soc)| soc.name.len())
+pub fn known_boards() -> impl Iterator<Item = &'static KnownBoard> {
+    VENDORS.iter().flat_map(|v| v.boards.iter())
 }
 
 /// Variable-name prefixes of every vendor's SDK. Variables of all vendors are removed, not
@@ -249,7 +197,7 @@ mod tests {
             .flat_map(|v| v.socs)
             .map(|s| s.name)
             .collect();
-        let mut boards: Vec<_> = known_boards().map(|(_, b)| b.name).collect();
+        let mut boards: Vec<_> = known_boards().map(|b| b.name).collect();
         let (n_socs, n_boards) = (socs.len(), boards.len());
         socs.sort_unstable();
         socs.dedup();
@@ -257,26 +205,6 @@ mod tests {
         boards.dedup();
         assert_eq!(socs.len(), n_socs);
         assert_eq!(boards.len(), n_boards);
-        assert_eq!(find_soc("nrf52840"), None);
-    }
-
-    #[test]
-    fn known_boards_use_their_vendors_socs() {
-        for vendor in VENDORS {
-            for b in vendor.boards {
-                assert!(vendor.soc(b.soc).is_some(), "{}", b.name);
-            }
-        }
-    }
-
-    #[test]
-    fn prefix_prefers_longest_match() {
-        let prefix = |board| soc_from_board_prefix(board).map(|(_, s)| s.name);
-        assert_eq!(prefix("esp32s3_foo"), Some("esp32s3"));
-        assert_eq!(prefix("esp32_foo"), Some("esp32"));
-        assert_eq!(prefix("esp32c6"), Some("esp32c6"));
-        assert_eq!(prefix("esp32s3foo"), None);
-        assert_eq!(prefix("nucleo_f401re"), None);
     }
 
     #[test]

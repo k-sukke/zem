@@ -54,15 +54,11 @@ fn init_writes_config_and_gitignore() {
         ])
         .assert()
         .success()
-        .stdout(predicate::str::contains(
-            "esp32s3 / xtensa → xtensa-espressif_esp32s3_zephyr-elf",
-        ));
+        .stdout(predicate::str::contains("looked up in the Zephyr tree"));
 
+    // Written as typed: sync adds the default CPU cluster from the tree.
     let config = fs::read_to_string(sb.path().join("zem.toml")).unwrap();
-    assert!(
-        config.contains(r#"board = "esp32s3_devkitc/esp32s3/procpu""#),
-        "{config}"
-    );
+    assert!(config.contains(r#"board = "esp32s3_devkitc""#), "{config}");
     assert!(config.contains(r#"features = ["mbedtls"]"#), "{config}");
     assert_eq!(
         fs::read_to_string(sb.path().join(".gitignore")).unwrap(),
@@ -139,8 +135,12 @@ fn sync_dry_run_shows_shared_locations() {
         .args(["sync", "--dry-run"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("riscv64-zephyr-elf"))
-        .stdout(predicate::str::contains("hal_espressif"))
+        .stdout(predicate::str::contains(
+            "resolved from the Zephyr tree during sync",
+        ))
+        .stdout(predicate::str::contains(
+            "the board's HAL (added during sync)",
+        ))
         .stdout(predicate::str::contains("zephyr-v4.2.0-"));
     assert!(
         fs::read_dir(sb.zem_home.path()).unwrap().next().is_none(),
