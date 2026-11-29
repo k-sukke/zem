@@ -1,6 +1,5 @@
 //! A synced project, ready to run west or other tools in its isolated environment.
 
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -138,10 +137,8 @@ impl Session {
 
     /// Resolve `program` against the isolated PATH, so `zem run west` picks the venv's west.
     pub fn resolve_program(&self, env: &EnvBuilder, program: &str) -> Result<PathBuf> {
-        let path = env.get("PATH").unwrap_or(OsStr::new(""));
-        let cwd = std::env::current_dir().map_err(ZemError::io("."))?;
-        which::which_in(program, Some(path), cwd)
-            .map_err(|_| ZemError::CommandNotFound(program.to_string()))
+        env.which(program)
+            .ok_or_else(|| ZemError::CommandNotFound(program.to_string()))
     }
 }
 

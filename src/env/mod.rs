@@ -47,6 +47,13 @@ impl EnvBuilder {
             .map(|i| self.vars[i].1.as_os_str())
     }
 
+    /// `program` as this environment's PATH resolves it (PATHEXT applies on Windows).
+    pub fn which(&self, program: &str) -> Option<PathBuf> {
+        let path = self.get("PATH").unwrap_or(OsStr::new(""));
+        let cwd = std::env::current_dir().ok()?;
+        which::which_in(program, Some(path), cwd).ok()
+    }
+
     pub fn set(&mut self, key: impl Into<OsString>, value: impl Into<OsString>) {
         let key = key.into();
         let value = value.into();

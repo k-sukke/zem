@@ -3,12 +3,12 @@
 //! and points to these tools; flashing itself stays with `west flash` (docs/host-tools.md).
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use super::{Check, Status};
+use crate::env::EnvBuilder;
 use crate::platform::{self, ToolCandidate};
 
 /// What a west runner needs from the host.
@@ -108,10 +108,9 @@ fn string_values<'de, D: serde::Deserializer<'de>>(
 }
 
 /// The first candidate that exists, in the runner's order.
-fn find(candidates: &[ToolCandidate], env_path: &OsStr) -> Option<PathBuf> {
-    let cwd = std::env::current_dir().ok()?;
+fn find(candidates: &[ToolCandidate], env: &EnvBuilder) -> Option<PathBuf> {
     candidates.iter().find_map(|candidate| match candidate {
-        ToolCandidate::OnPath(name) => which::which_in(name, Some(env_path), &cwd).ok(),
+        ToolCandidate::OnPath(name) => env.which(name),
         ToolCandidate::File(path) => path.is_file().then(|| path.clone()),
     })
 }
@@ -138,7 +137,7 @@ fn built_board(build_dir: &Path) -> Option<String> {
 
 /// `board` is what zem passes to `west build -b`; a build for anything else (or a build whose
 /// settings zem changed since) describes other runners.
-pub fn checks(build_dir: &Path, board: &str, env_path: &OsStr) -> Vec<Check> {
+pub fn checks(build_dir: &Path, board: &str, env: &EnvBuilder) -> Vec<Check> {
     let file = build_dir.join("zephyr").join("runners.yaml");
     let runners = std::fs::read_to_string(&file)
         .ok()
@@ -176,7 +175,7 @@ pub fn checks(build_dir: &Path, board: &str, env_path: &OsStr) -> Vec<Check> {
             Some(Need::Nothing(why)) => Check::new(Status::Ok, title, why),
             Some(Need::Host { lookup, get }) => {
                 let candidates = lookup(&runners);
-                match find(&candidates, env_path) {
+                match find(&candidates, env) {
                     Some(path) => Check::new(Status::Ok, title, path.display().to_string()),
                     // Only the default runner is a problem: the others are opt-in (`-r`).
                     None => Check::new(
@@ -210,6 +209,16 @@ pub fn checks(build_dir: &Path, board: &str, env_path: &OsStr) -> Vec<Check> {
 mod tests {
     use super::*;
 
+    fn env(path: &Path) -> EnvBuilder {
+        let mut env = EnvBuilder::default();
+        env.set("PATH", path.as_os_str());
+        env
+    }
+
+    fn no_path() -> EnvBuilder {
+        env(Path::new(""))
+    }
+
     fn build_for(board: &str, yaml: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("zephyr")).unwrap();
@@ -236,7 +245,7 @@ mod tests {
     #[test]
     fn asks_for_a_build_first() {
         let dir = tempfile::tempdir().unwrap();
-        let checks = checks(dir.path(), "rpi_pico", OsStr::new(""));
+        let checks = checks(dir.path(), "rpi_pico", &no_path());
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].detail, "not built yet");
     }
@@ -244,7 +253,7 @@ mod tests {
     #[test]
     fn ignores_a_build_for_another_board() {
         let build = build_for("rpi_pico", "runners:\n- openocd\nflash-runner: openocd\n");
-        let checks = checks(build.path(), "xiao_esp32c3", OsStr::new(""));
+        let checks = checks(build.path(), "xiao_esp32c3", &no_path());
         assert_eq!(checks.len(), 1);
         assert!(
             checks[0].detail.contains("for rpi_pico"),
@@ -253,7 +262,7 @@ mod tests {
         );
         // zem dropped the cache after a settings change.
         std::fs::remove_file(build.path().join("CMakeCache.txt")).unwrap();
-        let checks = super::checks(build.path(), "rpi_pico", OsStr::new(""));
+        let checks = super::checks(build.path(), "rpi_pico", &no_path());
         assert!(checks[0].detail.contains("changed"));
     }
 
@@ -264,7 +273,7 @@ mod tests {
             "runners:\n- openocd\n- uf2\n- pyocd\n- teensy\nflash-runner: openocd\n",
         );
         let empty = tempfile::tempdir().unwrap();
-        let checks = checks(build.path(), "rpi_pico", empty.path().as_os_str());
+        let checks = checks(build.path(), "rpi_pico", &env(empty.path()));
         assert_eq!(status(&checks, "openocd (default)"), Status::Warn);
         assert_eq!(status(&checks, "pyocd"), Status::Info);
         assert_eq!(status(&checks, "uf2"), Status::Ok);
@@ -286,14 +295,14 @@ mod tests {
         );
         let build = build_for("rpi_pico", &yaml);
         // Found where runners.yaml says, whatever PATH holds.
-        let checks = checks(build.path(), "rpi_pico", OsStr::new(""));
+        let checks = checks(build.path(), "rpi_pico", &no_path());
         assert_eq!(checks[0].status, Status::Ok, "{:?}", checks[0]);
         assert_eq!(checks[0].detail, recorded.display().to_string());
         // Gone since the build: west would fail even if PATH has another copy.
         std::fs::remove_file(&recorded).unwrap();
         let other = tempfile::tempdir().unwrap();
         executable(other.path(), "openocd");
-        let checks = super::checks(build.path(), "rpi_pico", other.path().as_os_str());
+        let checks = super::checks(build.path(), "rpi_pico", &env(other.path()));
         assert_eq!(checks[0].status, Status::Warn);
     }
 
@@ -302,7 +311,7 @@ mod tests {
         let build = build_for("rpi_pico", "runners:\n- openocd\nflash-runner: openocd\n");
         let bin = tempfile::tempdir().unwrap();
         executable(bin.path(), "openocd");
-        let checks = checks(build.path(), "rpi_pico", bin.path().as_os_str());
+        let checks = checks(build.path(), "rpi_pico", &env(bin.path()));
         assert_eq!(checks[0].status, Status::Ok);
     }
 
@@ -312,7 +321,7 @@ mod tests {
         let on_path = executable(bin.path(), "tool");
         let file = bin.path().join("fixed");
         std::fs::write(&file, "").unwrap();
-        let path = bin.path().as_os_str();
+        let path = &env(bin.path());
         let order = [
             ToolCandidate::File(file.clone()),
             ToolCandidate::OnPath("tool"),
@@ -320,7 +329,7 @@ mod tests {
         assert_eq!(find(&order, path), Some(file.clone()));
         let order = [ToolCandidate::OnPath("tool"), ToolCandidate::File(file)];
         assert_eq!(find(&order, path), Some(on_path));
-        assert_eq!(find(&[ToolCandidate::OnPath("tool")], OsStr::new("")), None);
+        assert_eq!(find(&[ToolCandidate::OnPath("tool")], &no_path()), None);
     }
 
     #[test]
@@ -329,7 +338,7 @@ mod tests {
             "xiao_esp32c3",
             "runners:\n- esp32\n- openocd\nflash-runner: esp32\n",
         );
-        let checks = checks(build.path(), "xiao_esp32c3", OsStr::new(""));
+        let checks = checks(build.path(), "xiao_esp32c3", &no_path());
         assert_eq!(checks[0].title, "esp32 (default)");
         assert_eq!(checks[0].status, Status::Ok);
     }
