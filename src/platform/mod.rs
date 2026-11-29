@@ -253,10 +253,6 @@ pub fn long_paths_enabled() -> Option<bool> {
     imp::long_paths_enabled()
 }
 
-pub fn serial_port_hint() -> &'static str {
-    imp::serial_port_hint()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SerialAccess {
     Ok,

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub use sanitize::{
-    DENY_EXACT, DENY_PREFIXES, is_denied, is_polluting_path_entry, is_python_env_bin,
+    is_denied, is_polluting_path_entry, is_python_env_bin,
     is_strict_allowed,
 };
 

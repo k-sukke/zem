@@ -104,10 +104,6 @@ fn parse_reg_dword(output: &str) -> Option<u32> {
     })
 }
 
-pub fn serial_port_hint() -> &'static str {
-    "COM3"
-}
-
 pub fn serial_access() -> SerialAccess {
     SerialAccess::NotApplicable
 }
