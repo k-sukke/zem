@@ -574,11 +574,14 @@ fn run_steps(
     let project_west = venv::west_bin(&selected.dir);
     // Blobs already present (a shared checkout had them, so the workspace's copy came with
     // them) are only checked against their hashes by west.
-    let blob_rels: Vec<&Path> = cfg
-        .blobs
-        .accept
+    let blob_files: Vec<(&Path, Vec<PathBuf>)> = modules
         .iter()
-        .filter_map(|p| ws.projects.get(p).map(|p| p.rel.as_path()))
+        .filter(|m| cfg.blobs.accept.contains(&m.project))
+        .filter_map(|m| {
+            let files = m.blob_files.iter();
+            let files = files.filter_map(|f| f.strip_prefix(&m.dir).ok().map(Path::to_path_buf));
+            Some((ws.projects.get(&m.project)?.rel.as_path(), files.collect()))
+        })
         .collect();
     let had_blobs: BTreeSet<&str> = modules
         .iter()
@@ -597,7 +600,7 @@ fn run_steps(
         checkouts: None,
     }
     .ensure_blobs(&blob_modules, opts.update)?;
-    checkout::share_blobs(home, &runner, &ws_dir, &blob_rels);
+    checkout::share_blobs(home, &runner, &ws_dir, &blob_files);
     // Shown by project name, as [blobs].accept lists them.
     let (checked, fetched): (Vec<&str>, Vec<&str>) = cfg
         .blobs
@@ -623,10 +626,24 @@ fn run_steps(
     });
     for module in target.vendor.blob_modules {
         if ws.projects.contains_key(*module) && !cfg.blobs.accept.iter().any(|a| a == module) {
-            steps.warn(format!(
-                "{module} has binary blobs that the board may need; review their licenses and \
-                 add \"{module}\" to [blobs].accept to fetch them"
-            ));
+            // Another project in this ZEM_HOME may have fetched them into the shared checkout.
+            let present = modules.iter().any(|m| {
+                m.project == *module
+                    && !m.blob_files.is_empty()
+                    && m.blob_files.iter().all(|f| f.is_file())
+            });
+            steps.warn(if present {
+                format!(
+                    "{module}'s binary blobs are in the workspace (fetched for another project) \
+                     and builds will use them; review their licenses and add \"{module}\" to \
+                     [blobs].accept"
+                )
+            } else {
+                format!(
+                    "{module} has binary blobs that the board may need; review their licenses \
+                     and add \"{module}\" to [blobs].accept to fetch them"
+                )
+            });
         }
     }
 

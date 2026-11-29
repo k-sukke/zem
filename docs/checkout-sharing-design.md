@@ -278,7 +278,7 @@ workspace の中のプロジェクトを、リンクではなく**実体のデ�
 
 ### 9.7 ステップ 3（blob の共有）と `zem doctor`
 
-- **blob はチェックアウトに足す**: `west blobs fetch` のあと、`[blobs].accept` のプロジェクトが共有チェックアウトの複製なら、複製の `zephyr/blobs/` にあってチェックアウトにないファイルを、チェックアウトに足す（一時ファイルに書いてから rename）。
+- **blob はチェックアウトに足す**: `west blobs fetch` のあと、`[blobs].accept` のプロジェクトが共有チェックアウトの複製なら、複製の `zephyr/blobs/` にあってチェックアウトにないファイルを、チェックアウトに足す（一時ファイルに clone かコピーしてから rename）。
   次にそのコミットの workspace を作ると、複製に blob も入っている。`west blobs fetch` は、ある blob のハッシュを確かめるだけで、取得しない。
 - **§5.1 の案 A から変えた点**: 取得したかの記録は、チェックアウトのマーカーに移さず、workspace のマーカーに残した。新しい workspace でも `west blobs fetch` は一度は走らせ、ハッシュの確認は west に任せる（壊れた blob や足りない blob は、そこで取り直される）。zem は blob の中身を判断しない。
   - チェックアウトにすでにあるファイルは上書きしない。足すのは、ないファイルだけ。
@@ -286,4 +286,11 @@ workspace の中のプロジェクトを、リンクではなく**実体のデ�
   - 失敗しても sync は止めない（次の workspace が自分で取得するだけ）。
 - **表示**: module.yml にある blob がすべて揃っていた場合は、`checked hal_espressif (already present)` と出す。`zephyr/blobs/` には git で管理されているファイル（`license.txt`）もあるので、ディレクトリの中身ではなく、module.yml の `blobs:` の `path` で判断する。
 - **`zem doctor`**: 同期済みのプロジェクトの workspace にある複製のうち、追跡しているファイルに変更があるもの（`git status --porcelain --untracked-files=no`）を警告する（§5.2）。
-- **実機の結果**（XIAO ESP32C3）: 既存の workspace の sync で、取得済みの blob（80 ファイル、35 MB）が hal_espressif のチェックアウトに入った。そのあと、まだない組み合わせ（hal_espressif と littlefs だけ）の west.yml では、workspace が 8.1 秒、blob の段が **1.4 秒**（これまでは約 50 秒）、sync 全体で 12.5 秒だった。ビルドと書き込みのあと、自分のメッセージ（`Hello from p21!`）で起動した。
+- **レビューを受けて直した点**（ステップ 3）:
+  - チェックアウトがあるかは、チェックアウトのロックを取ってから確かめる（gc が消した直後に `zephyr/blobs/` だけを作り直さない）。
+  - 足すのは module.yml の `blobs:` にあるファイルだけ（`.DS_Store` などは足さない）。macOS では clone、それ以外ではコピーにして、ハードリンクにはしない。
+  - Linux でも、workspace の複製の中の blob はハードリンクにせず、コピーにする。ハッシュが合わない blob を、west は `open(path, 'wb')` でその場に書き直すので、ハードリンクだと、ほかの workspace とチェックアウトの blob まで書き換わる（途中で止まれば、壊れたものが全員に残る）。
+  - `zem doctor` の `git status` は `--no-optional-locks` を付ける（index を書かないので、並行する sync の git とぶつからない）。
+  - `[blobs].accept` にないプロジェクトでも、ほかのプロジェクトが取得した blob は workspace に入り、ビルドで使われる。そのときの sync の警告は「workspace にあり、ビルドで使われる。ライセンスを確かめて accept に足す」にした（README にも明記）。
+  - 残した点: blob がそろっていても、west がハッシュの合わないものを取り直すことはある。そのときも表示は `checked … (already present)` のまま（ログには west の取得が出る）。
+- **実機の結果**（XIAO ESP32C3）: 既存の workspace の sync で、取得済みの blob（80 ファイル、35 MB）が hal_espressif のチェックアウトに入った。そのあと、まだない組み合わせ（hal_espressif と littlefs だけ）の west.yml では、workspace が 8.1 秒、blob の段が **1.4 秒**（これまでは約 50 秒）、sync 全体で 12.5 秒だった。ビルドと書き込みのあと、自分のメッセージ（`Hello from p21!`）で起動した。レビューの修正のあと、別の組み合わせ（segger を足したもの）でも、workspace 9.1 秒、blob 0.8 秒で、`Hello from p22!` で起動した。

@@ -308,7 +308,12 @@ fn shared_copies_check(workspace: &Path) -> Option<Check> {
             std::process::Command::new("git")
                 .arg("-C")
                 .arg(workspace.join(rel))
-                .args(["status", "--porcelain", "--untracked-files=no"])
+                .args([
+                    "--no-optional-locks",
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=no",
+                ])
                 .output()
                 .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
         })
@@ -327,9 +332,9 @@ fn shared_copies_check(workspace: &Path) -> Option<Check> {
             format!("changed in {}: {}", workspace.display(), changed.join(", ")),
         )
         .hint(Some(
-            "sources in ZEM_HOME are shared with other projects at the same commits; \
-             revert the change (git checkout -- .), or keep your changes in a project of \
-             your own west.yml",
+            "other projects whose manifests are the same use this workspace, and on Linux an \
+             in-place edit may also reach every workspace at that commit (hard links); keep \
+             module changes in your own repository instead",
         ))
     })
 }
