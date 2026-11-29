@@ -77,13 +77,23 @@ uv や Zephyr SDK と同じく `~/.zem/tools` に取得して管理できる。
 
 ### doctor の Flash の項目
 
-ビルド後の `build/zephyr/runners.yaml` から、ボードのランナーと既定のランナーを読む。ランナーごとに、zem の環境の PATH と、
-ベンダーの既定のインストール先（SEGGER J-Link、STM32CubeProgrammer）でツールを探す。
+ビルド後の `build/zephyr/runners.yaml` から、ボードのランナーと既定のランナーを読む。
+ツールは、**そのランナー自身と同じ探し方**で探す（中立レビューで、PATH とベンダーのディレクトリを一律に探すとずれることが分かった）。
+
+| ランナー | 探し方（Zephyr v4.2 のランナーと同じ） |
+|---|---|
+| openocd、blackmagicprobe | CMake が見つけて `runners.yaml` の `config.openocd` / `config.gdb` に書いたパス。PATH は見ない |
+| jlink | Windows: レジストリ `HKCU\Software\SEGGER\J-Link` の `InstallPath`、次に PATH の `JLink.exe`。ほかの OS: PATH の `JLinkExe` だけ |
+| stm32cubeprogrammer | Linux: PATH、次に `~/STMicroelectronics/...`。macOS: アプリ内の決まったパスだけ。Windows: PATH、`%PROGRAMFILES(X86)%`、`%PROGRAMW6432%` |
+| pyocd、probe-rs、nrfutil、nrfjprog、linkserver、dfu-util | PATH |
+
+ビルドの `CMakeCache.txt` のボード（`CACHED_BOARD`）が今のボードと違うとき、またはキャッシュがないときは、古いビルドとして一覧を出さない。
 
 - 既定のランナーのツールが見つからない場合: 警告にする。
 - ほかのランナーの場合: 情報として入手先を示すだけにする（`-r` で選ぶもののため）。
 - zem が知らないランナーの場合: 「確認していない」と表示する。
 
-J-Link は、PATH では `JLinkExe` だけを探す。`JLink` は SEGGER のインストール先でだけ探す。
-JDK にも同じ名前の `jlink` があり、macOS の大文字・小文字を区別しないファイルシステムではそちらに一致してしまうため。
+Windows 以外で `JLinkExe` だけを探すのは、JDK の `jlink` に一致しないため。macOS の大文字・小文字を区別しないファイルシステムでは、`JLink` という名前で探すと JDK の `jlink` に一致してしまう。
+nrfutil は、本体のほかに `nrfutil install device` で device コマンドを入れる必要がある（案内に含める）。
+strict モードでは、ツール自身が読む変数（probe-rs の `PROBE_RS_*` など）は残らないので、`[env].passthrough` で通す。
 4. **README** に、ランナーの切り替え（`west flash -r`）、`west rtt`（`segger` と `rtt-console` が必要）、snippet によるコンソールの切り替えを載せる（済み）。

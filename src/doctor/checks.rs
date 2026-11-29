@@ -44,7 +44,11 @@ pub fn collect(cwd: &Path) -> Report {
 /// Runners of the synced project's last build; nothing before a project is synced.
 fn flash_checks(cwd: &Path) -> Vec<Check> {
     match crate::session::Session::load(cwd) {
-        Ok(session) => super::flash::checks(&session.build_dir(), &session.env()),
+        Ok(session) => {
+            let env = session.env();
+            let path = env.get("PATH").unwrap_or_default().to_os_string();
+            super::flash::checks(&session.build_dir(), session.board(), &path)
+        }
         Err(_) => Vec::new(),
     }
 }

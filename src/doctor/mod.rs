@@ -79,7 +79,7 @@ impl Report {
                     Status::Warn => style("!").yellow(),
                     Status::Fail => style("✗").red(),
                 };
-                let _ = writeln!(out, "  {symbol} {:<16} {}", check.title, check.detail);
+                let _ = writeln!(out, "  {symbol} {:<20} {}", check.title, check.detail);
                 if let Some(hint) = &check.hint {
                     let _ = writeln!(out, "      {}", style(format!("→ {hint}")).dim());
                 }

@@ -307,6 +307,7 @@ set = { FOO = "bar" }      # extra variables to set
 
 `zem env` and the activate scripts apply to your own shell, so they keep your personal variables even in strict mode.
 Strict mode also keeps the variables west's runners read for their settings (`ESPTOOL_PORT`, `PYOCD_DAPARG`, ...).
+Variables a flash tool itself reads (for example `PROBE_RS_*`) go through `[env].passthrough`.
 
 ## Supported boards
 
@@ -386,7 +387,8 @@ Details and the plan are in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progre
 2. **Host tools for flashing and debugging.** zem manages the environment and leaves flashing, monitoring and
    debugging to west. Python-based tools (pyOCD, pyserial) are in the project venv, and ESP32's esptool comes with
    `hal_espressif`. Native tools (OpenOCD, J-Link, STM32CubeProgrammer, ...) you install yourself. After a build,
-   `zem doctor` lists the board's flash runners, says whether each tool is found, and where to get the missing ones.
+   `zem doctor` lists the board's flash runners, checks each tool where that runner looks for it (PATH, the path CMake
+   recorded, or the vendor's install location), and says where to get the missing ones.
    zem does not download them: some need their own license acceptance. The same goes for OS-level
    USB setup (udev rules on Linux, USB drivers on Windows). See [`docs/host-tools.md`](docs/host-tools.md)
    (Japanese) for the full split and the plan.

@@ -33,12 +33,12 @@ pub fn is_denied(key: &OsStr) -> bool {
             .any(|p| upper.starts_with(p))
 }
 
-/// Kept in `[env].isolation = "strict"` mode (besides PATH and `[env].passthrough`).
-/// A trailing `*` in the platform table matches a prefix.
 /// Variables west's flash and debug runners read for their own settings. Only the user sets
 /// them, so strict mode keeps them like `[env].passthrough` would.
 const RUNNER_ENV_VARS: &[&str] = &["ESPTOOL_PORT", "PYOCD_DAPARG", "BMP_GDB_SERIAL", "T32_DIR"];
 
+/// Kept in `[env].isolation = "strict"` mode (besides PATH and `[env].passthrough`).
+/// A trailing `*` in the platform table matches a prefix.
 pub fn is_strict_allowed(key: &OsStr) -> bool {
     let Some(key) = key.to_str() else {
         return false;

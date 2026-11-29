@@ -122,19 +122,30 @@ pub fn install_hint(os: Os, tool: &str) -> Option<InstallHint> {
     }
 }
 
-pub fn vendor_tool_dirs() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut dirs = vec![
-        PathBuf::from("/Applications/SEGGER/JLink"),
-        PathBuf::from("/opt/SEGGER/JLink"),
-        PathBuf::from(
-            "/Applications/STMicroelectronics/STM32Cube/STM32CubeProgrammer/STM32CubeProgrammer.app/Contents/MacOs/bin",
-        ),
-    ];
-    if let Some(home) = home {
-        dirs.push(home.join("STMicroelectronics/STM32Cube/STM32CubeProgrammer/bin"));
+/// Not on Windows, the runner runs `JLinkExe` from PATH and nothing else.
+pub fn jlink_lookup() -> Vec<super::ToolCandidate> {
+    vec![super::ToolCandidate::OnPath("JLinkExe")]
+}
+
+/// Linux: PATH, then `~/STMicroelectronics/...`. macOS: only the app bundle, never PATH.
+pub fn stm32cubeprogrammer_lookup() -> Vec<super::ToolCandidate> {
+    use super::ToolCandidate::{File, OnPath};
+    let bin = Path::new("STMicroelectronics/STM32Cube/STM32CubeProgrammer");
+    if cfg!(target_os = "macos") {
+        vec![File(Path::new("/Applications").join(bin).join(
+            "STM32CubeProgrammer.app/Contents/MacOs/bin/STM32_Programmer_CLI",
+        ))]
+    } else {
+        let mut candidates = vec![OnPath("STM32_Programmer_CLI")];
+        if let Some(home) = std::env::var_os("HOME") {
+            candidates.push(File(
+                PathBuf::from(home)
+                    .join(bin)
+                    .join("bin/STM32_Programmer_CLI"),
+            ));
+        }
+        candidates
     }
-    dirs
 }
 
 #[cfg(test)]
@@ -151,6 +162,15 @@ pub fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jlink_lookup_skips_the_jdks_jlink() {
+        // The JDK ships `jlink`, which a case-insensitive file system would match as `JLink`.
+        assert_eq!(
+            jlink_lookup(),
+            [super::super::ToolCandidate::OnPath("JLinkExe")]
+        );
+    }
 
     #[test]
     fn extracts_tar_xz_with_permissions() {

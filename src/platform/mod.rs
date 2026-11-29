@@ -141,32 +141,22 @@ pub fn to_cmake_path(p: &Path) -> String {
     imp::to_cmake_path(p)
 }
 
-/// Default install directories of vendor flash tools that west's runners also look in
-/// without PATH (SEGGER J-Link, STM32CubeProgrammer). Only directories that exist.
-pub fn vendor_tool_dirs() -> Vec<PathBuf> {
-    imp::vendor_tool_dirs()
-        .into_iter()
-        .flat_map(|dir| match dir.file_name().and_then(|n| n.to_str()) {
-            // `JLink*`: versioned directories (`JLink_V794`) next to each other.
-            Some(name) if name.ends_with('*') => {
-                let prefix = name.trim_end_matches('*').to_string();
-                dir.parent()
-                    .and_then(|parent| std::fs::read_dir(parent).ok())
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| {
-                        p.file_name()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.starts_with(&prefix))
-                    })
-                    .collect::<Vec<_>>()
-            }
-            _ => vec![dir],
-        })
-        .filter(|dir| dir.is_dir())
-        .collect()
+/// Where a west runner looks for its host tool, in the runner's own order: a program name
+/// searched on PATH, or a fixed file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolCandidate {
+    OnPath(&'static str),
+    File(PathBuf),
+}
+
+/// How west's jlink runner finds J-Link Commander on this OS (`jlink.py`).
+pub fn jlink_lookup() -> Vec<ToolCandidate> {
+    imp::jlink_lookup()
+}
+
+/// How west's stm32cubeprogrammer runner finds `STM32_Programmer_CLI` on this OS.
+pub fn stm32cubeprogrammer_lookup() -> Vec<ToolCandidate> {
+    imp::stm32cubeprogrammer_lookup()
 }
 
 /// Mark a file executable (a no-op on Windows, where the extension decides).

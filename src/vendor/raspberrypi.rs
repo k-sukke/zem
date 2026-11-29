@@ -1,4 +1,6 @@
-//! Raspberry Pi RP2040 / RP2350 (Cortex-M).
+//! Raspberry Pi RP2040 / RP2350 (Cortex-M). The Pico SDK's variables are removed from zem's
+//! environment, but not its tool directories: they hold the OpenOCD and picotool that flash
+//! these boards.
 
 use super::{KnownBoard, SocInfo, UsbId, VendorProfile, board, soc};
 use crate::board::Arch;

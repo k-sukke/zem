@@ -46,6 +46,11 @@ impl Session {
         })
     }
 
+    /// What zem passes to `west build -b`.
+    pub fn board(&self) -> &str {
+        &self.state.target.board
+    }
+
     pub fn config(&self) -> &ZemConfig {
         &self.loaded.config
     }
