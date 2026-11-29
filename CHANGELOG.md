@@ -2,6 +2,15 @@
 
 Releases before 0.3.0 are listed on the [GitHub releases page](https://github.com/k-sukke/zem/releases).
 
+## Unreleased
+
+### Added
+
+- **Raspberry Pi RP2040 / RP2350.** A second vendor profile: `rpi_pico`, `rpi_pico2`, `xiao_rp2040` and any other
+  Zephyr board on these SoCs build with the Arm toolchain and `hal_rpi_pico`. Flashing and monitoring them is not
+  set up by zem yet (`zem west flash -r uf2` works with a board in BOOTSEL mode).
+- Arm targets get Zephyr's CMSIS modules (`cmsis`, `cmsis_6`), whichever the Zephyr release's `west.yml` has.
+
 ## 0.3.1
 
 ### Added

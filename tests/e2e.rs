@@ -143,6 +143,21 @@ fn builds_hello_world_isolated_from_host_setup() {
 
     let activate = s3.path().join(".zem/activate.sh");
     assert!(activate.is_file());
+
+    // A second vendor: Cortex-M with the Arm toolchain and CMSIS from the release's west.yml.
+    let pico = env.project(&["--board", "rpi_pico"]);
+    env.sync(pico.path());
+    env.zem(pico.path())
+        .args(["west", "build"])
+        .assert()
+        .success();
+    let build = pico.path().join("build");
+    let compiler = cmake_cache_value(&build, "CMAKE_C_COMPILER:");
+    assert!(compiler.contains("arm-zephyr-eabi"), "{compiler}");
+    let config = fs::read_to_string(build.join("zephyr/.config")).unwrap();
+    assert!(config.contains("CONFIG_ZEPHYR_HAL_RPI_PICO_MODULE=y"));
+    assert!(config.contains("CONFIG_ZEPHYR_CMSIS_6_MODULE=y"));
+    assert!(build.join("zephyr/zephyr.uf2").is_file());
 }
 
 fn read_json(path: &Path) -> Value {

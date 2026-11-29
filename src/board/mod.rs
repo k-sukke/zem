@@ -65,6 +65,16 @@ impl Arch {
             Arch::Posix | Arch::Xtensa => None,
         }
     }
+
+    /// West projects every target of the architecture may build with, whatever the vendor.
+    /// Arm's CMSIS moved between releases (Cortex-M uses `cmsis` up to v4.1 and `cmsis_6`
+    /// from v4.2), so callers keep the ones the Zephyr release's west.yml has.
+    pub fn modules(self) -> &'static [&'static str] {
+        match self {
+            Arch::Arm => &["cmsis", "cmsis_6"],
+            _ => &[],
+        }
+    }
 }
 
 impl fmt::Display for Arch {

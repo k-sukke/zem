@@ -110,6 +110,11 @@ const FILES: &[(&str, &str)] = &[
         "boards/other/dual_soc_board/board.yml",
         "board:\n  name: dual_soc_board\n  socs:\n  - name: esp32c3\n  - name: esp32c6\n",
     ),
+    // The release's own west.yml (trimmed): v4.2.0 has both CMSIS modules.
+    (
+        "west.yml",
+        "manifest:\n  projects:\n    - name: cmsis\n      path: modules/hal/cmsis\n    - name: cmsis_6\n      path: modules/hal/cmsis_6\n    - name: hal_espressif\n      path: modules/hal/espressif\n    - name: hal_rpi_pico\n      path: modules/hal/rpi_pico\n",
+    ),
     // A file that defines several boards.
     (
         "boards/other/multi/board.yml",

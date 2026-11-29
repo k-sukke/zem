@@ -5,10 +5,11 @@
 //! vendor, so adding a vendor means adding a profile to [`VENDORS`].
 
 mod espressif;
+mod raspberrypi;
 
 use crate::board::Arch;
 
-pub const VENDORS: &[&VendorProfile] = &[&espressif::PROFILE];
+pub const VENDORS: &[&VendorProfile] = &[&espressif::PROFILE, &raspberrypi::PROFILE];
 
 #[derive(PartialEq, Eq)]
 pub struct VendorProfile {
