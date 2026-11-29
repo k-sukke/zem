@@ -28,7 +28,13 @@ fn str_at<'v>(value: &'v Value, path: &[&str]) -> Option<&'v Value> {
     path.iter().try_fold(value, |v, key| v.get(*key))
 }
 
+/// `s` against `dir`, as Python's `PurePath(dir) / s` does: an absolute `s` stays as it is.
 fn rel(dir: &Path, s: &str) -> PathBuf {
+    let path = Path::new(s);
+    let drive = s.as_bytes().get(1) == Some(&b':');
+    if path.is_absolute() || s.starts_with(['/', '\\']) || drive {
+        return path.to_path_buf();
+    }
     s.split(['/', '\\'])
         .filter(|c| !c.is_empty() && *c != ".")
         .fold(dir.to_path_buf(), |acc, c| acc.join(c))
@@ -112,6 +118,15 @@ mod tests {
         assert_eq!(m.name, "drivers");
         assert_eq!(m.board_root, None);
         assert!(m.pip_requirements.is_empty() && !m.has_blobs);
+    }
+
+    #[test]
+    fn absolute_paths_stay_absolute() {
+        let dir = Path::new("/ws/drivers");
+        assert_eq!(rel(dir, "/opt/boards"), PathBuf::from("/opt/boards"));
+        assert_eq!(rel(dir, "C:\\boards"), PathBuf::from("C:\\boards"));
+        assert_eq!(rel(dir, "./boards/"), dir.join("boards"));
+        assert_eq!(rel(dir, "../shared"), dir.join("..").join("shared"));
     }
 
     #[test]

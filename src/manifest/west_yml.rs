@@ -31,6 +31,16 @@ pub struct ProjectManifest {
     pub warnings: Vec<String>,
 }
 
+/// Whether a project's `import:` imports anything (`false` and empty lists do not).
+fn imports_something(import: Option<&Value>) -> bool {
+    match import {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(Value::Sequence(s)) => !s.is_empty(),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(_) => true,
+    }
+}
+
 pub fn is_sha(rev: &str) -> bool {
     rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -185,7 +195,7 @@ impl ProjectManifest {
         if let Some(entry) = entries
             .iter()
             .find(|e| e.get("name").and_then(scalar).as_deref() == Some(ZEPHYR_PROJECT))
-            && entry.get("import").is_none()
+            && !imports_something(entry.get("import"))
             && entry.get("west-commands").is_none()
         {
             return Err(invalid(
@@ -449,6 +459,11 @@ manifest:
         let no_commands = "manifest:\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n      revision: main\n";
         let err = parse(no_commands).unwrap_err().to_string();
         assert!(err.contains("west commands"), "{err}");
+        for import in ["false", "[]"] {
+            let text = format!("{no_commands}      import: {import}\n");
+            assert!(parse(&text).is_err(), "import: {import}");
+        }
+        assert!(parse(&format!("{no_commands}      import: true\n")).is_ok());
         let unknown_remote = "manifest:\n  projects:\n    - name: zephyr\n      remote: nope\n";
         assert!(
             parse(unknown_remote)

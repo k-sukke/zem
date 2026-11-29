@@ -188,8 +188,8 @@ Sync runs eight steps. When nothing has changed, subsequent runs finish in about
    commits, then `west manifest --freeze`)
 4. Board check (against `board.yml` / `soc.yml` in the Zephyr tree, the project's `boards/` and the modules'
    `board_root`s)
-5. Python requirements (Zephyr's, the modules' `zephyr/module.yml` pip requirements, and `[python].requirements`;
-   the project venv)
+5. Python requirements (Zephyr's, the pip requirements in the `zephyr/module.yml` of every project the workspace
+   has, imported ones included, and `[python].requirements`; the project venv)
 6. Zephyr SDK (the version that Zephyr requires, with only the needed toolchains)
 7. Binary blobs (`west blobs fetch` for the modules in `[blobs].accept`)
 8. Project state (`.zem/state.json`, `zem.lock`)
@@ -460,6 +460,10 @@ Details and the plan are in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progre
 1. **Custom boards: boards only.** Boards in the project's `boards/` and in a module's `board_root` work. Custom SoCs
    (`SOC_ROOT`) and board extensions (`board.yml` with `extend:`) are not read by `zem sync` yet, and `zem init`
    cannot find a board that only a module defines (it writes a west.yml without modules; add them yourself).
+   The project's own `zephyr/module.yml` (as in Zephyr's example-application) is not read: west.yml is copied into
+   `~/.zem`, so the project is not a module of the workspace. Its `boards/` still works; for its other roots, add
+   `list(APPEND ZEPHYR_EXTRA_MODULES ${CMAKE_CURRENT_SOURCE_DIR})` before `find_package(Zephyr)` in `CMakeLists.txt`,
+   and list its Python requirements in `[python].requirements`.
 2. **Host tools for flashing and debugging.** zem manages the environment and leaves flashing, monitoring and
    debugging to west. Python-based tools (pyOCD, pyserial) are in the project venv, and ESP32's esptool comes with
    `hal_espressif`. Native tools (OpenOCD, J-Link, STM32CubeProgrammer, ...) you install yourself. After a build,
