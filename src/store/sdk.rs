@@ -105,11 +105,7 @@ impl SdkStore<'_> {
 
         let host = platform::sdk_host().ok_or_else(|| ZemError::SdkAsset {
             version: self.version.to_string(),
-            asset: format!(
-                "for {} {}",
-                platform::Os::current().name(),
-                platform::arch_name()
-            ),
+            asset: format!("for {}", platform::host_description()),
         })?;
         let sums = self.checksums()?;
         let sdk_root = self.home.sdk_dir();

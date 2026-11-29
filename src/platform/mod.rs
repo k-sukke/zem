@@ -60,6 +60,11 @@ pub fn arch_name() -> &'static str {
     std::env::consts::ARCH
 }
 
+/// `macOS aarch64`: this host, for messages about missing downloads.
+pub fn host_description() -> String {
+    format!("{} {}", Os::current().name(), arch_name())
+}
+
 pub fn ensure_supported(feature: &'static str) -> Result<()> {
     let os = Os::current();
     if os.runs_environments() {

@@ -859,7 +859,7 @@ mod tests {
         assert_eq!((t.soc.as_str(), t.arch), ("rp2040", Arch::Arm));
         assert_eq!(t.toolchains, ["arm-zephyr-eabi"]);
         assert_eq!(t.hal_modules, ["hal_rpi_pico", "cmsis", "cmsis_6"]);
-        assert!(t.blob_modules.is_empty());
+        assert!(t.vendor.blob_modules.is_empty());
         // Espressif targets get no architecture modules.
         let t = check(tree.path(), "esp32c3_devkitm").unwrap();
         assert_eq!(t.hal_modules, ["hal_espressif"]);

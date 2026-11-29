@@ -353,7 +353,7 @@ fn run_steps(
         ..workspace
     }
     .ensure_blobs(
-        &target.blob_modules,
+        target.vendor.blob_modules,
         cfg.blobs.accept_licenses || opts.accept_blob_licenses,
         opts.update,
     )?;

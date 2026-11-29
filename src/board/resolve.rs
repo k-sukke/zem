@@ -12,8 +12,8 @@ pub struct ResolvedTarget {
     pub soc: SocId,
     pub arch: Arch,
     pub toolchains: Vec<String>,
+    /// The vendor's HAL plus the architecture's modules the Zephyr release has.
     pub hal_modules: Vec<String>,
-    pub blob_modules: Vec<String>,
     /// Directory of the board's board.yml.
     pub board_dir: PathBuf,
 }
@@ -62,7 +62,6 @@ pub(super) fn build(
         arch,
         toolchains,
         hal_modules: vendor.hal_modules.iter().map(|m| m.to_string()).collect(),
-        blob_modules: vendor.blob_modules.iter().map(|m| m.to_string()).collect(),
         board_dir,
     })
 }
