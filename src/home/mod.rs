@@ -101,10 +101,6 @@ impl ZemHome {
         self.root.join("projects.json")
     }
 
-    pub fn config_path(&self) -> PathBuf {
-        self.root.join("config.toml")
-    }
-
     pub fn workspace_dir(&self, key: &WorkspaceKey) -> PathBuf {
         self.workspaces_dir().join(key.dir_name())
     }
