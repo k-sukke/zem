@@ -26,10 +26,10 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::config::{parse, validate};
+    use crate::config::parse;
 
     #[test]
-    fn combines_hal_features_and_extra() {
+    fn combines_features_and_extra() {
         let text = r#"
 schema = 1
 [project]
@@ -43,8 +43,8 @@ features = ["mbedtls"]
 extra = ["littlefs", "hal_espressif"]
 "#;
         let cfg = parse(Path::new("zem.toml"), text).unwrap();
-        let target = validate(&cfg).unwrap().target;
-        let modules: Vec<_> = project_modules(&cfg, target.as_ref()).into_iter().collect();
+        // The board's HAL joins once sync has resolved it; extras may name it already.
+        let modules: Vec<_> = project_modules(&cfg, None).into_iter().collect();
         assert_eq!(modules, ["hal_espressif", "littlefs", "mbedtls"]);
     }
 }

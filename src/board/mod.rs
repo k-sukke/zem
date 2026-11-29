@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use qualifier::BoardId;
-pub use resolve::{ResolutionSource, ResolvedTarget, resolve_static};
+pub use resolve::ResolvedTarget;
 pub use soc::SocId;
 
 /// CPU architecture, one per directory under Zephyr's `arch/` (v4.0 and later).
@@ -119,14 +119,6 @@ pub enum BoardError {
         help("{arch} toolchains differ per SoC; the vendor profile has to name it")
     )]
     NoToolchain { soc: String, arch: Arch },
-
-    #[error("board `{board}` uses SoC {expected}, but the qualifier says `{actual}`")]
-    #[diagnostic(code(zem::board::soc_mismatch))]
-    SocMismatch {
-        board: String,
-        expected: String,
-        actual: String,
-    },
 
     #[error("board `{board}` does not exist in Zephyr {version} or the project's board roots")]
     #[diagnostic(

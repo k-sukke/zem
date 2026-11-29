@@ -39,7 +39,7 @@ const SOCS: &[SocInfo] = &[
 
 /// Must be re-checked against `boards/` of each supported Zephyr release.
 const BOARDS: &[KnownBoard] = &[
-    board("rpi_pico", "rp2040", "Raspberry Pi Pico"),
-    board("rpi_pico2", "rp2350a", "Raspberry Pi Pico 2"),
-    board("xiao_rp2040", "rp2040", "Seeed XIAO RP2040"),
+    board("rpi_pico", "Raspberry Pi Pico"),
+    board("rpi_pico2", "Raspberry Pi Pico 2"),
+    board("xiao_rp2040", "Seeed XIAO RP2040"),
 ];

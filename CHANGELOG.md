@@ -4,6 +4,16 @@ Releases before 0.3.0 are listed on the [GitHub releases page](https://github.co
 
 ## Unreleased
 
+### Changed
+
+- **Boards are only resolved from the Zephyr tree.** zem no longer guesses a board's SoC from its name or from
+  its own board tables before a sync, which removes code each new vendor would have had to maintain.
+  - `zem init` writes the board name as given; `zem sync` adds the default CPU cluster, as it did for boards zem
+    had no entry for.
+  - `zem sync --dry-run` shows the target as resolved during sync, and the board's HAL as added during sync.
+  - The first sync of a project adds the HAL in a second, additive `west update`.
+  - The `zem init` board list is unchanged.
+
 ### Fixed
 
 - `[sdk].version = "v0.17.4"` (with a `v`) made `zem sync --locked` always fail and `--dry-run` show a wrong SDK

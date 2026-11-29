@@ -8,7 +8,6 @@ use console::style;
 use dialoguer::{Input, Select, theme::ColorfulTheme};
 
 use super::Context;
-use crate::board;
 use crate::config::{self, CONFIG_FILE_NAME, Feature, InitParams};
 use crate::error::{Result, ZemError};
 use crate::project;
@@ -85,10 +84,7 @@ pub fn run(ctx: &Context, args: InitArgs) -> Result<ExitCode> {
         None => DEFAULT_ZEPHYR_VERSION.to_string(),
     };
 
-    let target = board::resolve_static(&board_input, None)?;
-    let board = target
-        .as_ref()
-        .map_or(board_input.trim(), |t| t.board.as_str());
+    let board = board_input.trim();
     let text = config::render(&InitParams {
         name: &name,
         board,
@@ -110,21 +106,10 @@ pub fn run(ctx: &Context, args: InitArgs) -> Result<ExitCode> {
             root.display()
         );
     }
-    match &target {
-        Some(t) => println!(
-            "  board  {}\n  target {} / {} → {}",
-            t.board,
-            t.soc,
-            t.arch,
-            t.toolchains.join(", ")
-        ),
-        None => println!(
-            "  board  {board}\n  target looked up in the Zephyr tree by `zem sync` \
-             (zem cannot tell the SoC from the name)\n  note   zem supports SoCs of: {}; \
-             for other vendors, `zem sync` stops at the Board step",
-            vendor::supported()
-        ),
-    }
+    println!(
+        "  board  {board}\n  target looked up in the Zephyr tree by `zem sync` (supported SoCs: {})",
+        vendor::supported()
+    );
     for warning in &validated.warnings {
         eprintln!("{} {warning}", style("warning:").yellow().bold());
     }
@@ -139,7 +124,7 @@ fn prompt_board(theme: &ColorfulTheme) -> Result<String> {
     let boards: Vec<_> = vendor::known_boards().collect();
     let mut items: Vec<String> = boards
         .iter()
-        .map(|(v, b)| format!("{:<34} {}", v.board_target(b), b.description))
+        .map(|(_, b)| format!("{:<20} {}", b.name, b.description))
         .collect();
     items.push("Other (type a board name)".to_string());
 
@@ -151,7 +136,7 @@ fn prompt_board(theme: &ColorfulTheme) -> Result<String> {
         .map_err(ZemError::Prompt)?;
 
     match boards.get(choice) {
-        Some((v, board)) => Ok(v.board_target(board)),
+        Some((_, board)) => Ok(board.name.to_string()),
         None => Input::with_theme(theme)
             .with_prompt("Board name")
             .interact_text()
