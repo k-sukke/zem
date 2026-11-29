@@ -1,6 +1,6 @@
 # プロジェクトの west.yml と併用する設計
 
-> 状態: **承認済み（2026-11-29）。ステップ 1〜3 を実装済み**（§6 に、実装で設計から変えた点を記録）
+> 状態: **承認済み（2026-11-29）。ステップ 1〜4 を実装済み（PR は §7）**（§6 に、実装で設計から変えた点を記録）
 > 作成: 2026-11-29。対象: v0.3.4 の次
 > 前提: 既存の `zem.toml` / `zem.lock` / `state.json` との互換性は持たない。移行コードも書かない
 > 制約: 2026-12-09 の Zephyr meetup が終わるまで main は変えない。デモ環境（Homebrew の zem v0.3.4 と既存の `~/.zem`）には触れない
@@ -324,3 +324,21 @@ zem を通さない素の `west` は、zem の workspace を知らないので�
   - `[blobs].accept` にはプロジェクト名を書くが、`west blobs fetch` には module.yml の `name:`（モジュール名）を渡す。fork で名前が変わっても動くようにするため。
   - `zem west update` / `init` の判定は、west の全体オプション（`-v`、`-z <path>` など）を飛ばした最初の引数で行う。`zem run west update` は止めない（`zem run` は任意のコマンドを渡すためのもので、中身を解釈しない）。
   - git の認証の変数は、strict の許可リストに OS を問わず入れる。`GIT_DIR` など、別のリポジトリを指させる変数は、zem や west が workspace で git を動かすとき（sync と `zem west`）だけ除く（`[env].passthrough` にあれば残す）。`zem run` / `shell` / activate では残す（git のフックから zem 経由でツールを動かす場合に、`GIT_INDEX_FILE` が要るため。レビューの指摘）。
+- **ステップ 4 で決めた点**: `zem init` 用のボード情報（`~/.zem/cache/zephyr-index/`）は、どのプロジェクトも使い続けないので、`zem cache gc` で消す（次の init で取り直す。v4.2.0 で約 17 MB）。`zem cache list` には、ハッシュではなく `zephyr <revision>` の名前で出す。`zem doctor` は west.yml の行（Zephyr のリビジョンと、列挙されたプロジェクトの数）を出し、west.yml がなければそう言う。
+
+## 7. PR と再開の手順
+
+すべて未マージ。2026-12-09 の meetup が終わり、ユーザーの指示があるまでマージもリリースもしない。
+
+| PR | ブランチ | base | 内容 |
+|---|---|---|---|
+| #24 | `west-yml/design` | `main` | この設計メモ |
+| #25 | `west-yml/1-core` | #24 | west.yml の読み込み、固定、workspace、`zem.lock` v2、`zem init` |
+| #26 | `west-yml/2-modules` | #25 | モジュールの `board_root` と pip requirements、zephyr の `west-commands` の確認 |
+| #27 | `west-yml/3-guards` | #26 | `[blobs].accept` の検証、`zem west update` の阻止、strict での git 認証 |
+| #28 | `west-yml/4-cleanup` | #27 | `zem cache` と `zem doctor` の追従、文書 |
+
+**マージ手順**: 下から順にマージする。マージの前に、次の PR の base を `main` に付け替えること（このリポジトリは head ブランチを自動で消すため、付け替える前に消えると次の PR が閉じられる）。
+リリースは、ファイル形式が変わるので minor（v0.4.0）がよい。
+
+**確認の仕方**: 開発中のバイナリは `target/debug/zem` だけを使い、`ZEM_HOME` を必ずスクラッチのディレクトリに向ける。Homebrew の zem v0.3.4 と `~/.zem` には触れない。

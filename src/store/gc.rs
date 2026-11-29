@@ -29,6 +29,9 @@ pub enum Kind {
     Venv,
     Sdk,
     Toolchain,
+    /// Zephyr board metadata `zem init` fetched. No project uses it after init, so gc removes
+    /// it; the next init fetches it again.
+    Index,
     Leftover,
 }
 
@@ -39,6 +42,7 @@ impl Kind {
             Kind::Venv => "venv",
             Kind::Sdk => "sdk",
             Kind::Toolchain => "toolchain",
+            Kind::Index => "index",
             Kind::Leftover => "leftover",
         }
     }
@@ -267,6 +271,26 @@ fn scan(home: &ZemHome, refs: &References) -> Vec<Store> {
         });
     }
 
+    stores.extend(staging_leftovers(&home.zephyr_index_dir(), "zephyr-index"));
+    for (name, path) in subdirs(&home.zephyr_index_dir()) {
+        if name.starts_with(STAGING_PREFIX) {
+            continue;
+        }
+        // Named after the revision it holds; the directory name is only a hash.
+        let shown = fs::read_to_string(path.join(super::zephyr_index::COMPLETE))
+            .ok()
+            .and_then(|t| t.split_whitespace().nth(1).map(|r| format!("zephyr {r}")))
+            .unwrap_or_else(|| name.clone());
+        stores.push(Store {
+            kind: Kind::Index,
+            size: fsutil::dir_size(&path),
+            users: Vec::new(),
+            lock: Some(format!("zephyr-index-{name}")),
+            name: shown,
+            path,
+        });
+    }
+
     for (name, path) in subdirs(&home.trash_dir()) {
         stores.push(leftover(format!("trash/{name}"), path, None));
     }
@@ -280,9 +304,11 @@ fn shared(home: &ZemHome) -> Vec<(String, u64)> {
         ("tools/uv".to_string(), home.tools_dir().join("uv")),
         ("tools/west".to_string(), home.tools_dir().join("west")),
     ];
+    let index = home.zephyr_index_dir();
     dirs.extend(
         subdirs(&home.cache_dir())
             .into_iter()
+            .filter(|(_, path)| *path != index)
             .map(|(name, path)| (format!("cache/{name}"), path)),
     );
     dirs.into_iter()
@@ -551,6 +577,29 @@ mod tests {
         assert_eq!(subdirs(&f.home.trash_dir()), []);
         assert_eq!(registry::load(&f.home).unwrap().projects.len(), 1);
         assert!(collect(&f.home, false).unwrap().removed.is_empty());
+    }
+
+    #[test]
+    fn gc_removes_zephyr_indexes_named_by_revision() {
+        let f = fixture();
+        project(&f, "a", "riscv64-zephyr-elf");
+        let index = f.home.zephyr_index_dir().join("0123456789abcdef");
+        fs::create_dir_all(index.join("boards")).unwrap();
+        fs::write(
+            index.join(super::super::zephyr_index::COMPLETE),
+            "https://github.com/zephyrproject-rtos/zephyr v4.2.0\n",
+        )
+        .unwrap();
+        let usage = usage(&f.home).unwrap();
+        assert!(!usage.shared.iter().any(|(n, _)| n.contains("zephyr-index")));
+        let dry = collect(&f.home, true).unwrap();
+        assert!(
+            names(&dry.removed).contains(&"zephyr v4.2.0"),
+            "{:?}",
+            names(&dry.removed)
+        );
+        collect(&f.home, false).unwrap();
+        assert!(!index.exists());
     }
 
     #[test]

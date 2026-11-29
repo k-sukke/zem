@@ -66,7 +66,7 @@ zem tries to solve these with the following principles:
 - Rust 1.89+ to build zem
 
 zem downloads the uv it uses (pinned, checked against its SHA-256) and lets uv provide Python, so neither a host uv nor a host Python is needed.
-cmake and ninja are installed into the project venv by default (`[python].install_cmake_ninja`). `dtc` is recommended.
+cmake and ninja are installed into the project venv by default (`[python].build_tools = "venv"`). `dtc` is recommended.
 Run `zem doctor` to see what is missing.
 
 On Windows, also enable long paths (Zephyr module and build paths exceed 260 characters) from an administrator

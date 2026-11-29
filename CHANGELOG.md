@@ -35,6 +35,8 @@ Releases before 0.3.0 are listed on the [GitHub releases page](https://github.co
   - Strict isolation keeps the variables git needs for private repositories (`SSH_AUTH_SOCK` on every OS,
     `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `SSH_ASKPASS`, `GCM_*`, `GIT_CONFIG_*`, `GIT_SSL_CAINFO`, ...). `zem sync` and
     `zem west` drop `GIT_DIR`, `GIT_WORK_TREE` and related variables, unless `[env].passthrough` lists them.
+  - `zem cache list` / `gc` show the Zephyr board metadata `zem init` fetched (as `zephyr <revision>`), and gc
+    removes it; the next `zem init` fetches it again. `zem doctor` shows west.yml's Zephyr revision and project count.
 
 ## 0.3.4
 

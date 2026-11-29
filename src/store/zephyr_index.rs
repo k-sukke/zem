@@ -21,8 +21,8 @@ const PATTERNS: &[&str] = &[
     "/soc/**/*.yaml",
 ];
 
-/// Marks a complete index; written last.
-const COMPLETE: &str = ".zem-index-complete";
+/// Marks a complete index; written last. Holds the URL and revision, for `zem cache list`.
+pub const COMPLETE: &str = ".zem-index-complete";
 
 pub fn dir(home: &ZemHome, url: &str, revision: &str) -> PathBuf {
     let digest = sha256_hex(
@@ -78,7 +78,11 @@ pub fn ensure(
     sparse.extend(PATTERNS);
     git(&sparse)?;
     git(&["checkout", "-q", "--detach", "FETCH_HEAD"])?;
-    std::fs::write(repo.join(COMPLETE), b"").map_err(ZemError::io(&repo))?;
+    std::fs::write(
+        repo.join(COMPLETE),
+        format!("{} {}\n", url.trim(), revision.trim()),
+    )
+    .map_err(ZemError::io(&repo))?;
     if dest.exists() {
         crate::store::gc::discard(home, &dest)?;
     }
