@@ -324,10 +324,14 @@ twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module 
   `esp32s3_devkitc/esp32s3/procpu`. Boards with several SoCs need the SoC in the name (`board/soc`).
 - ESP32-H2 requires a Zephyr newer than 4.2.
 - Arm targets also get Zephyr's CMSIS modules (`cmsis`, and `cmsis_6` from Zephyr v4.1 on).
-- Raspberry Pi boards: `zem west flash -r uf2` copies `zephyr.uf2` to a board held in BOOTSEL mode and needs no
-  other tools. The default runner of `rpi_pico` / `rpi_pico2` is OpenOCD, which needs an OpenOCD with RP2040 support
-  and a debug probe. The console is on UART0 (GPIO0/1) unless the application enables USB CDC ACM, so a USB-serial
-  adapter and any serial terminal are needed to see it.
+- Raspberry Pi boards flash and log the usual Zephyr way, through west:
+  - `zem west flash -r uf2` copies `zephyr.uf2` to a board held in BOOTSEL mode and needs no other tools.
+    `zem west flash -r pyocd` and `zem west rtt -r pyocd` work with a CMSIS-DAP probe (such as the Raspberry Pi Debug
+    Probe); pyOCD is in the project venv. The default runner of `rpi_pico` / `rpi_pico2` is OpenOCD, which you
+    install yourself.
+  - The console is on UART0 (GPIO0/1). Build with `-- -DSNIPPET=cdc-acm-console` to get it on the board's USB
+    instead. Open the port with any serial terminal, or with the venv's pyserial:
+    `zem run python -m serial.tools.miniterm <port> 115200`.
 - `zem init` offers a short list of common boards; any other board name can be typed in.
 
 As noted above, only `esp32_devkitc` and `xiao_esp32c3` have been tested on real hardware.
@@ -376,9 +380,12 @@ Details and the plan are in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progre
 1. **Custom boards: boards only.** Boards in the project or in `[target].board_roots` work. Boards in a Zephyr
    module's `board_root`, custom SoCs (`SOC_ROOT`) and board extensions (`board.yml` with `extend:`) are not read
    by `zem sync` yet.
-2. **Flashing and monitoring beyond Espressif.** zem does not set up or check the host tools other vendors flash
-   with (OpenOCD, J-Link, pyOCD, picotool, nrfutil, ...), and has no serial monitor of its own. ESP32 boards are not
-   affected, as their flasher and monitor come with `hal_espressif`.
+2. **Host tools for flashing and debugging.** zem manages the environment and leaves flashing, monitoring and
+   debugging to west. Python-based tools (esptool, pyOCD, pyserial) are in the project venv. Native tools are not set
+   up or checked yet: OpenOCD, picotool and probe-rs could be fetched by zem later. J-Link, STM32CubeProgrammer and
+   similar vendor tools need their own license acceptance, so you install them yourself. The same goes for OS-level
+   USB setup (udev rules on Linux, USB drivers on Windows). See [`docs/host-tools.md`](docs/host-tools.md)
+   (Japanese) for the full split and the plan.
 3. **Only Espressif and Raspberry Pi SoCs.** Each vendor is one profile in [`src/vendor/`](src/vendor/); boards of
    other vendors stop `zem sync` at the Board step.
 4. **Board-specific modules.** Modules a board needs beyond its SoC's HAL are not added. For example
