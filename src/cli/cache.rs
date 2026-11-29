@@ -146,6 +146,14 @@ fn collect(home: &ZemHome, dry_run: bool) -> Result<ExitCode> {
             store.name
         );
     }
+    for (store, why) in &report.failed {
+        println!(
+            "  {} {} {} (could not be removed: {why}; run gc again later)",
+            style("skipped").yellow(),
+            store.kind.label(),
+            store.name
+        );
+    }
     if report.removed.is_empty() && report.pruned.is_empty() {
         println!("nothing to clean up");
     } else {

@@ -296,7 +296,8 @@ fn shell_quote(s: &str) -> String {
 }
 
 /// Copies of shared checkouts in the workspace at `workspace` whose tracked files were
-/// changed. On Linux such a change may reach every workspace with that commit (hard links).
+/// changed. Where copies are hard links (Linux, Windows) such a change may reach every
+/// workspace with that commit.
 fn shared_copies_check(workspace: &Path) -> Option<Check> {
     let copies = crate::store::checkout::linked(workspace);
     if copies.is_empty() {
@@ -332,9 +333,9 @@ fn shared_copies_check(workspace: &Path) -> Option<Check> {
             format!("changed in {}: {}", workspace.display(), changed.join(", ")),
         )
         .hint(Some(
-            "other projects whose manifests are the same use this workspace, and on Linux an \
-             in-place edit may also reach every workspace at that commit (hard links); keep \
-             module changes in your own repository instead",
+            "other projects whose manifests are the same use this workspace, and where copies are \
+             hard links (Linux, Windows) an in-place edit may also reach every workspace at that \
+             commit; keep module changes in your own repository instead",
         ))
     })
 }

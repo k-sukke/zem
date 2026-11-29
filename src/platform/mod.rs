@@ -176,8 +176,7 @@ pub fn symlink_dir(target: &Path, link: &Path) -> io::Result<()> {
     imp::symlink_dir(target, link)
 }
 
-/// Whether project checkouts are shared between workspaces on this OS. Not on Windows yet:
-/// git with NTFS hard links has not been checked there.
+/// Whether project checkouts are shared between workspaces on this OS.
 pub fn shares_checkouts() -> bool {
     imp::SHARES_CHECKOUTS
 }
@@ -189,12 +188,20 @@ pub fn clone_tree(src: &Path, dst: &Path) -> bool {
     imp::clone_tree(src, dst)
 }
 
-/// Create a file symlink pointing at `target` (copied as is from another tree).
-pub fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
-    imp::symlink_file(target, link)
+/// Create a symlink at `link` pointing at `target` (copied as is from another tree).
+/// `to_dir` says whether it points at a directory, which Windows needs to know.
+pub fn copy_symlink(target: &Path, link: &Path, to_dir: bool) -> io::Result<()> {
+    imp::copy_symlink(target, link, to_dir)
 }
 
-/// Identity of a file on disk, the same for all of its hard links (`None` where unknown).
+/// Whether the symlink at `path` (of type `kind`) points at a directory: on Windows, the
+/// kind of link it is (it may dangle where it is copied from), elsewhere its target.
+pub fn is_dir_symlink(kind: &std::fs::FileType, path: &Path) -> bool {
+    imp::is_dir_symlink(kind, path)
+}
+
+/// Identity of a file on disk, the same for all of its hard links (`None` where unknown: on
+/// Windows, stable Rust does not expose the file index).
 pub fn metadata_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
     imp::metadata_identity(meta)
 }

@@ -175,7 +175,11 @@ pub fn clone_tree(_src: &Path, _dst: &Path) -> bool {
     false
 }
 
-pub fn symlink_file(target: &Path, link: &Path) -> std::io::Result<()> {
+pub fn is_dir_symlink(_kind: &std::fs::FileType, path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+pub fn copy_symlink(target: &Path, link: &Path, _to_dir: bool) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 

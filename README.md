@@ -488,19 +488,18 @@ Details and the plan are in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progre
 4. **Board-specific modules.** `zem init` imports only the SoC's HAL (and CMSIS on Arm). For example
    `rpi_pico/rp2040/w` needs its Wi-Fi chip's `hal_infineon` too: add it to west.yml, and to `[blobs].accept` for
    its blobs.
-5. **One workspace per manifest, files shared per commit.** Each distinct manifest has its own workspace, but on
-   macOS and Linux its projects are copies of `~/.zem/checkouts/` that share their disk (APFS clones on macOS, hard
-   links on Linux), so Zephyr at one commit is on disk once. A new manifest is filled from those checkouts and fetches
+5. **One workspace per manifest, files shared per commit.** Each distinct manifest has its own workspace, but its
+   projects are copies of `~/.zem/checkouts/` that share their disk (APFS clones on macOS, hard links on Linux and
+   Windows), so Zephyr at one commit is on disk once. A new manifest is filled from those checkouts and fetches
    the rest (projects at tags or branches in an imported manifest, and those with submodules, are always fetched).
    Blobs fetched into a copy are added to its checkout, so the next workspace with that commit gets them with its
    copy and `west blobs fetch` only checks their hashes (blob files are cloned or copied, never hard-linked). Blobs
    of a module whose licenses one project accepted are therefore in the workspaces of other projects in the same
    `ZEM_HOME` too, and their builds use them; sync warns when the board's blob module is not in that project's
-   `[blobs].accept`. On Windows every workspace keeps full copies and fetches its own blobs. Where copies are
-   hard links (Linux, or a macOS volume that is not APFS), a file edited in place in `~/.zem` changes for every
-   workspace with that commit: edit a module in your own repository (see above); `zem doctor` warns when the
-   project's workspace has changed copies. `zem cache` sizes of workspaces leave out their copies, so they are lower
-   bounds.
+   `[blobs].accept`. Where copies are hard links (Linux, Windows, or a macOS volume that is not APFS), a file edited
+   in place in `~/.zem` changes for every workspace with that commit: edit a module in your own repository (see
+   above); `zem doctor` warns when the project's workspace has changed copies. `zem cache` sizes of workspaces leave
+   out their copies, so they are lower bounds.
 
 ## Development
 

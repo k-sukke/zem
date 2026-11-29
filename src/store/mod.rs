@@ -55,6 +55,12 @@ impl StagedDir {
     pub fn path(&self) -> &Path {
         self.dir.path()
     }
+
+    /// Keep the directory and what is in it (it holds something that must not be lost);
+    /// `zem cache gc` removes it once nothing holds its lock.
+    pub fn keep(self) -> PathBuf {
+        self.dir.keep()
+    }
 }
 
 pub fn marker_path(dir: &Path) -> PathBuf {
