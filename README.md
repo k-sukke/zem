@@ -227,7 +227,8 @@ from `zem.toml`, so set things there rather than with `west config`. To pin the 
 ESPTOOL_PORT = "/dev/cu.usbserial-10"
 ```
 
-Use `zem sync`, not `west update` (`zem west update` and `zem west init` refuse to run): edit west.yml and sync. The workspace is shared with every project whose
+Use `zem sync`, not `west update` (`zem west update` and `zem west init` refuse to run; plain `west` inside
+`zem shell` or `zem run` is not checked): edit west.yml and sync. The workspace is shared with every project whose
 manifest is the same, so changes to its checkouts affect them too. To work on a module while you build, keep it in
 your repository and pass it with `cmake_args = ["-DZEPHYR_EXTRA_MODULES=/path/to/module"]` instead.
 
@@ -375,8 +376,9 @@ set = { FOO = "bar" }      # extra variables to set
 `zem env` and the activate scripts apply to your own shell, so they keep your personal variables even in strict mode.
 Strict mode also keeps the variables west's runners read for their settings (`ESPTOOL_PORT`, `PYOCD_DAPARG`, ...),
 and those git needs to reach private repositories (`SSH_AUTH_SOCK`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`,
-`SSH_ASKPASS`, `GCM_*`, `GIT_CONFIG_*`, ...). `GIT_DIR`, `GIT_WORK_TREE` and the like are always removed: set
-inside a git hook, they would redirect every git command west runs.
+`SSH_ASKPASS`, `GCM_*`, `GIT_CONFIG_*`, `GIT_SSL_CAINFO`, ...). `zem sync` and `zem west` drop `GIT_DIR`,
+`GIT_WORK_TREE` and the like (unless listed in `[env].passthrough`): set inside a git hook, they would redirect every
+git command west runs. `zem run`, `zem shell` and the activate scripts keep them.
 Variables a flash tool itself reads (for example `PROBE_RS_*`) go through `[env].passthrough`.
 
 ## Supported boards

@@ -490,7 +490,7 @@ mod synced {
         let west = venv.join("bin/west");
         fs::write(
             &west,
-            "#!/bin/sh\necho \"west $*\"\necho \"sdk=$ZEPHYR_SDK_INSTALL_DIR base=$ZEPHYR_BASE idf=${IDF_PATH:-unset}\"\necho \"cwd=$(pwd -P)\"\necho \"westcfg=$WEST_CONFIG_LOCAL\"\n",
+            "#!/bin/sh\necho \"west $*\"\necho \"sdk=$ZEPHYR_SDK_INSTALL_DIR base=$ZEPHYR_BASE idf=${IDF_PATH:-unset}\"\necho \"cwd=$(pwd -P)\"\necho \"westcfg=$WEST_CONFIG_LOCAL\"\necho \"gitdir=${GIT_DIR:-unset}\"\n",
         )
         .unwrap();
         fs::set_permissions(&west, fs::Permissions::from_mode(0o755)).unwrap();
@@ -665,6 +665,33 @@ mod synced {
     }
 
     #[test]
+    fn west_drops_git_repository_variables_but_run_keeps_them() {
+        let sb = Sandbox::new();
+        setup(&sb);
+        sb.zem()
+            .env("GIT_DIR", "/hook/.git")
+            .args(["west", "build"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("gitdir=unset\n"));
+        sb.zem()
+            .env("GIT_INDEX_FILE", "/hook/index.tmp")
+            .args(["run", "env"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("GIT_INDEX_FILE=/hook/index.tmp\n"));
+
+        let kept = Sandbox::new();
+        setup_with(&kept, "[env]\npassthrough = [\"GIT_DIR\"]\n");
+        kept.zem()
+            .env("GIT_DIR", "/hook/.git")
+            .args(["west", "build"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("gitdir=/hook/.git\n"));
+    }
+
+    #[test]
     fn shell_refuses_to_nest() {
         let sb = Sandbox::new();
         setup(&sb);
@@ -759,6 +786,11 @@ fn west_update_is_left_to_sync() {
             .stderr(predicate::str::contains("is managed by zem"))
             .stderr(predicate::str::contains("zem sync"));
     }
+    // Asking for help is not updating.
+    sb.zem()
+        .args(["west", "update", "-h"])
+        .assert()
+        .stderr(predicate::str::contains("is managed by zem").not());
 }
 
 #[test]

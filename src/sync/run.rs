@@ -104,6 +104,7 @@ fn outcome(o: Outcome, reused: &str, created: &str) -> String {
 
 /// The isolated environment for commands run on behalf of a venv: its `bin` leads `PATH`.
 fn sync_env(home: &ZemHome, venv_dir: &Path, cfg: &ZemConfig) -> EnvBuilder {
+    // Sync runs git on the workspace only.
     zem_env(
         &EnvLocations {
             home,
@@ -114,6 +115,7 @@ fn sync_env(home: &ZemHome, venv_dir: &Path, cfg: &ZemConfig) -> EnvBuilder {
         },
         &cfg.env,
     )
+    .without_git_repository(&cfg.env.passthrough)
 }
 
 /// Check the frozen packages of a new project venv against `zem.lock` before it is published.
@@ -573,6 +575,15 @@ fn run_steps(
         runner: &runner,
     }
     .ensure_blobs(&blob_modules, opts.update)?;
+    // Shown by project name, as [blobs].accept lists them.
+    let fetched: Vec<&str> = cfg
+        .blobs
+        .accept
+        .iter()
+        .zip(&blob_modules)
+        .filter(|(_, module)| fetched.contains(module))
+        .map(|(project, _)| project.as_str())
+        .collect();
     steps.done(if cfg.blobs.accept.is_empty() {
         "none accepted".to_string()
     } else if fetched.is_empty() {

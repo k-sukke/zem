@@ -5,7 +5,9 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub use sanitize::{is_denied, is_polluting_path_entry, is_python_env_bin, is_strict_allowed};
+pub use sanitize::{
+    GIT_REPOSITORY_VARS, is_denied, is_polluting_path_entry, is_python_env_bin, is_strict_allowed,
+};
 
 use crate::config::{EnvConfig, Isolation};
 use crate::home::ZemHome;
@@ -115,6 +117,20 @@ impl EnvBuilder {
             .filter(|p| !is_polluting_path_entry(p, &foreign_prefixes) && !is_python_env_bin(p))
             .collect();
         self.set_path_entries(entries);
+    }
+
+    /// Drop the variables that point git at another repository (`GIT_DIR`, ...) but those in
+    /// `passthrough`, for commands that run git on the workspace.
+    pub fn without_git_repository(mut self, passthrough: &[String]) -> Self {
+        for key in GIT_REPOSITORY_VARS {
+            if !passthrough
+                .iter()
+                .any(|p| platform::env_key_eq(OsStr::new(p), OsStr::new(key)))
+            {
+                self.remove(key);
+            }
+        }
+        self
     }
 
     pub fn prepend_path(&mut self, dir: &Path) {

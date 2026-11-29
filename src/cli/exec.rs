@@ -67,11 +67,16 @@ fn west_command(args: &[String]) -> Option<&str> {
 }
 
 pub fn west(ctx: &Context, args: WestArgs) -> Result<ExitCode> {
-    if let Some(command) = west_command(&args.args).filter(|c| MANAGED_WEST_COMMANDS.contains(c)) {
+    let help = args.args.iter().any(|a| a == "-h" || a == "--help");
+    if let Some(command) = west_command(&args.args).filter(|c| MANAGED_WEST_COMMANDS.contains(c))
+        && !help
+    {
         return Err(ZemError::WestManaged(command.to_string()));
     }
     let session = open(ctx, "zem west")?;
-    let env = session.env();
+    let env = session
+        .env()
+        .without_git_repository(&session.config().env.passthrough);
     let mut cmd = session.west_command(&env);
     cmd.args(&args.args);
     hand_over(cmd)

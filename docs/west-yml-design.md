@@ -323,4 +323,4 @@ zem を通さない素の `west` は、zem の workspace を知らないので�
 - **ステップ 3 で決めた点**:
   - `[blobs].accept` にはプロジェクト名を書くが、`west blobs fetch` には module.yml の `name:`（モジュール名）を渡す。fork で名前が変わっても動くようにするため。
   - `zem west update` / `init` の判定は、west の全体オプション（`-v`、`-z <path>` など）を飛ばした最初の引数で行う。`zem run west update` は止めない（`zem run` は任意のコマンドを渡すためのもので、中身を解釈しない）。
-  - git の認証の変数は、strict の許可リストに OS を問わず入れる。`GIT_DIR` など、別のリポジトリを指させる変数は、どちらのモードでも除く。
+  - git の認証の変数は、strict の許可リストに OS を問わず入れる。`GIT_DIR` など、別のリポジトリを指させる変数は、zem や west が workspace で git を動かすとき（sync と `zem west`）だけ除く（`[env].passthrough` にあれば残す）。`zem run` / `shell` / activate では残す（git のフックから zem 経由でツールを動かす場合に、`GIT_INDEX_FILE` が要るため。レビューの指摘）。

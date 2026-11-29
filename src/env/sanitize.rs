@@ -14,8 +14,12 @@ pub const DENY_EXACT: &[&str] = &[
     "OPENOCD_SCRIPTS",
     "GNUARMEMB_TOOLCHAIN_PATH",
     "CROSS_COMPILE",
-    // Point git at another repository: set inside git hooks, they would redirect every git
-    // command west runs.
+];
+
+/// Variables that point git at another repository. Set inside git hooks, they would redirect
+/// every git command west runs on the workspace, so zem drops them there (sync, `zem west`).
+/// `zem run`, `zem shell` and activation keep them: a hook may run tools through zem.
+pub const GIT_REPOSITORY_VARS: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -58,6 +62,8 @@ const GIT_AUTH_ENV_VARS: &[&str] = &[
     "GIT_TERMINAL_PROMPT",
     "GCM_*",
     "GIT_CONFIG_*",
+    "GIT_SSL_CAINFO",
+    "GIT_SSL_CAPATH",
 ];
 
 /// Kept in `[env].isolation = "strict"` mode (besides PATH and `[env].passthrough`).
@@ -121,8 +127,8 @@ mod tests {
             assert!(is_strict_allowed(OsStr::new(key)), "{key}");
         }
         assert!(!is_strict_allowed(OsStr::new("GIT_DIR")));
-        assert!(is_denied(OsStr::new("GIT_DIR")) && is_denied(OsStr::new("GIT_WORK_TREE")));
-        assert!(!is_denied(OsStr::new("GIT_SSH_COMMAND")));
+        // Repository variables are dropped only where west runs git (see GIT_REPOSITORY_VARS).
+        assert!(!is_denied(OsStr::new("GIT_DIR")) && !is_denied(OsStr::new("GIT_SSH_COMMAND")));
     }
 
     #[test]

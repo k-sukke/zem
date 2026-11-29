@@ -212,6 +212,7 @@ fn lookup_board(root: &Path, board: &str, revision: &str) -> Option<ResolvedTarg
     );
     let mut env = EnvBuilder::from_current();
     env.sanitize(&[], Isolation::Denylist);
+    let env = env.without_git_repository(&[]);
     let index = match Runner::new(None, false).and_then(|runner| {
         zephyr_index::ensure(&home, &env, &runner, &west_template::zephyr_url(), revision)
     }) {
