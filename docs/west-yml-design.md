@@ -92,7 +92,7 @@ manifest:
 - `name-allowlist` に入れる HAL は、Zephyr のツリーでボードを解決して決める（今の sync と同じ `board_yml::resolve` → ベンダープロファイルの `hal_modules`、アーキテクチャのモジュール）。
   - init の時点ではツリーがないので、**Zephyr を浅い部分クローン**で取得する。`git fetch --depth 1 --filter=blob:none origin <rev>`（ブランチ、タグ、SHA のどれでもよい）のあと、`git sparse-checkout set --no-cone` で `/west.yml`、`boards/**/*.{yml,yaml}`、`soc/**/*.{yml,yaml}` だけを取り出す（v4.2.0 で約 17 MB）。
   - 取得先は `~/.zem/cache/zephyr-index/<rev のハッシュ>/` とし、同じリビジョンの init では使い回す。`zem cache gc` の対象に入れる。
-  - ネットワークに出られない場合や、ボードがツリーで見つからない場合（プロジェクトの `boards/` にしかない自作ボードなど）は、警告を出したうえで、zephyr の `import` を書かない west.yml（Zephyr 本体だけ）を書き出す。
+  - ネットワークに出られない場合や、ボードがツリーで見つからない場合（プロジェクトの `boards/` にしかない自作ボードなど）は、警告を出したうえで、zephyr の `import` を書かない west.yml（Zephyr 本体だけ。ステップ 2 から `west-commands` も書く。§6）を書き出す。
     HAL を足す場所は、コメントで示す。sync は §2.4 の警告で HAL の不足を知らせる。
     ※ west は空の allowlist を「絞り込みなし」と扱い、全モジュールを取ってしまう。そのため、`name-allowlist: []` は書かない。
 - **既に `west.yml` があるディレクトリ**（既存の T2 プロジェクトに zem を入れる場合）では、`west.yml` を上書きしない。`zem.toml` だけを書き、hello world も既存のファイルがあれば書かない。`--force` は `zem.toml` だけを対象にする（west.yml は決して上書きしない）。
@@ -117,7 +117,7 @@ warning: board xiao_esp32c3 usually needs hal_espressif, which west.yml does not
 3. **workspace の鍵を決める**。固定済み manifest を正規化（YAML → キーをソートした JSON）してハッシュし、`~/.zem/workspaces/ws-<16 桁>/` とする。中身が同じ manifest どうしだけが workspace を共有する。
 4. **workspace を作る**（無ければ）。`manifest/west.yml` に固定済み manifest を書き、`west init -l manifest` → `west update --narrow -o=--depth=1`。
    そのあと `west manifest --freeze --active-only` の出力で `manifest/west.yml` を置き換える（§3.2）。
-   **既存の workspace には `west update` を二度とかけない**（`zem sync --update` は固定し直すので、別の鍵になる）。今の「Zephyr のリビジョンごとに作り、モジュールを足していき、`project-filter` で絞る」仕組みはなくす。
+   **既存の workspace を別の manifest で `west update` しない**（`zem sync --update` は固定し直すので、別の鍵になる。同じ鍵のままなら、チェックアウトの修復のためだけに同じ manifest で update をかけ直す。§6）。今の「Zephyr のリビジョンごとに作り、モジュールを足していき、`project-filter` で絞る」仕組みはなくす。
 5. **ボードを解決する**。探す場所は Zephyr のツリー、プロジェクトの `boards/`、各モジュールの `board_root`。
    - モジュールの `board_root` は、`zephyr/module.yml`（または `.yaml`）の `build.settings.board_root` から読む（モジュールのディレクトリからの相対パス）。今は未対応なので対応する。
    - `west build` には、プロジェクトの `boards/` だけを `BOARD_ROOT` で渡す。モジュールの `board_root` は Zephyr のビルドが自分で拾う。
@@ -189,7 +189,7 @@ git の認証に必要な環境変数は、strict モードでも通す。
 
 - Unix / Windows 共通: `SSH_AUTH_SOCK`（Unix はすでに許可済み）、`GIT_SSH`、`GIT_SSH_COMMAND`、`GIT_ASKPASS`、`SSH_ASKPASS`、`SSH_ASKPASS_REQUIRE`、`GIT_TERMINAL_PROMPT`、`GCM_*`（Git Credential Manager）
 - `HOME` / `USERPROFILE` はすでに許可済みなので、`~/.ssh` と `~/.gitconfig`（credential helper、`url.<base>.insteadOf`）はそのまま効く。
-- `GIT_CONFIG_GLOBAL` / `GIT_CONFIG_*` は、ユーザーの git 設定を差し替えるために使われることがあるため通す。`GIT_DIR` や `GIT_WORK_TREE` は west の動作を壊すため、denylist モードでも除外する。
+- `GIT_CONFIG_GLOBAL` / `GIT_CONFIG_*` は、ユーザーの git 設定を差し替えるために使われることがあるため通す。`GIT_DIR` や `GIT_WORK_TREE` は west の動作を壊すため、sync と `zem west` では除外する（`zem run` などでは残す。§6）。
 
 ## 3. 未決事項の調査結果と決定案
 
@@ -214,7 +214,7 @@ git の認証に必要な環境変数は、strict モードでも通す。
 - **`self.west-commands` は警告して無視する。** 拡張コマンドのスクリプトはリポジトリ内にあり、コピーした manifest からは参照できない。
   確かめたところ、指定先が存在しなくても west はエラーにしない（`west help` も通常どおり動く）。そのため、凍結した manifest からは `west-commands` を削る。
 - **`self.path` は無視する**（常に `manifest` に書く）。
-- **`zephyr` という名前のプロジェクトがない west.yml はエラーにする**（ZEPHYR_BASE が決まらないため）。
+- **`zephyr` という名前のプロジェクトがなく、`import:` もない west.yml はエラーにする**（ZEPHYR_BASE が決まらないため。import がある場合は T3 として受け付け、解決した結果に `zephyr` がなければ sync の途中でエラーにする）。
 
 ### 3.2 リビジョンの固定（`west manifest --freeze` 相当）と workspace の鍵
 

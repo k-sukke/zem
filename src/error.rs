@@ -139,7 +139,7 @@ pub enum ZemError {
     #[diagnostic(
         code(zem::manifest::not_found),
         help(
-            "zem uses the project's own west.yml for its sources; `zem init` writes a minimal one"
+            "zem uses the project's own west.yml for its sources: write one at the project root (the README shows a minimal one); in a new project, `zem init` writes it"
         )
     )]
     ManifestNotFound(PathBuf),

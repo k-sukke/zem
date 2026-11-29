@@ -328,7 +328,7 @@ fn project_checks(project: crate::Result<LoadedConfig>) -> Vec<Check> {
         Err(crate::ZemError::ManifestNotFound(_)) => {
             return vec![
                 Check::new(Status::Fail, "west.yml", "not found next to zem.toml").hint(Some(
-                    "zem takes the project's sources from west.yml; `zem init` writes a minimal one",
+                    "zem takes the project's sources from west.yml: write one at the project root (the README shows a minimal one)",
                 )),
             ];
         }
@@ -379,10 +379,10 @@ fn project_checks(project: crate::Result<LoadedConfig>) -> Vec<Check> {
             checks.push(Check::new(
                 Status::Ok,
                 "west.yml",
-                format!(
-                    "{zephyr}, {} projects listed",
-                    plan.manifest.projects().len()
-                ),
+                match plan.manifest.projects().len() {
+                    1 => format!("{zephyr}, 1 project listed"),
+                    n => format!("{zephyr}, {n} projects listed"),
+                },
             ));
             checks.push(Check::new(Status::Ok, "board", board));
             checks.push(match target {
@@ -397,6 +397,9 @@ fn project_checks(project: crate::Result<LoadedConfig>) -> Vec<Check> {
                 checks.push(Check::new(Status::Warn, "config", warning.clone()));
             }
             checks.push(sync_check(&plan, &loaded, &home));
+        }
+        Err(err @ crate::ZemError::ManifestInvalid { .. }) => {
+            checks.push(Check::new(Status::Fail, "west.yml", err.to_string()))
         }
         Err(err) => checks.push(Check::new(Status::Fail, "config", err.to_string())),
     }
