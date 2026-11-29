@@ -2,6 +2,17 @@
 
 Releases before 0.3.0 are listed on the [GitHub releases page](https://github.com/k-sukke/zem/releases).
 
+## Unreleased
+
+### Fixed
+
+- `[sdk].version = "v0.17.4"` (with a `v`) made `zem sync --locked` always fail and `--dry-run` show a wrong SDK
+  path; the `v` is now dropped when zem.toml is read.
+- `zem doctor` shows the target the last sync resolved from the Zephyr tree, not zem's guess from the board name.
+- A corrupt `~/.zem/projects.json` is no longer replaced by a sync with only that project in it, which would have
+  let `zem cache gc` remove stores other projects use. `zem cache` explains what to do instead.
+- `zem doctor --fix` quotes empty arguments.
+
 ## 0.3.3
 
 ### Added

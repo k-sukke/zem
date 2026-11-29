@@ -289,8 +289,9 @@ fn environment_checks() -> Vec<Check> {
 }
 
 fn shell_quote(s: &str) -> String {
-    if s.chars()
-        .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
     {
         s.to_string()
     } else {
@@ -357,25 +358,18 @@ fn project_checks(project: crate::Result<LoadedConfig>) -> Vec<Check> {
                 .flatten()
                 .filter(|s| s.config_hash == loaded.content_hash)
                 .map(|s| s.target);
-            let (board, target) = match (&plan.target, synced) {
-                (Some(t), _) => (
-                    t.board.clone(),
-                    Some(format!(
-                        "{} / {} → {}",
-                        t.soc,
-                        t.arch,
-                        t.toolchains.join(", ")
-                    )),
-                ),
-                // Resolved from the Zephyr tree by the last sync.
-                (None, Some(s)) => (
+            // The tree decides, as in sync; the static guess only stands in before a sync.
+            let summary = |soc: &dyn std::fmt::Display, arch, toolchains: &[String]| {
+                format!("{soc} / {arch} → {}", toolchains.join(", "))
+            };
+            let (board, target) = match (synced, &plan.target) {
+                (Some(s), _) => (
                     s.board.clone(),
-                    Some(format!(
-                        "{} / {} → {}",
-                        s.soc,
-                        s.arch,
-                        s.toolchains.join(", ")
-                    )),
+                    Some(summary(&s.soc, s.arch, &s.toolchains)),
+                ),
+                (None, Some(t)) => (
+                    t.board.clone(),
+                    Some(summary(&t.soc, t.arch, &t.toolchains)),
                 ),
                 (None, None) => (plan.board.clone(), None),
             };

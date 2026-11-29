@@ -82,6 +82,15 @@ pub enum ZemError {
     )]
     CorruptState { path: PathBuf, message: String },
 
+    #[error("{} is corrupt: {message}", path.display())]
+    #[diagnostic(
+        code(zem::store::corrupt_registry),
+        help(
+            "zem cache cannot tell which stores projects still use. Move the file away, then run `zem sync` in each of your projects before `zem cache gc`"
+        )
+    )]
+    CorruptRegistry { path: PathBuf, message: String },
+
     #[error("failed to start `{command}`")]
     #[diagnostic(code(zem::process::spawn))]
     Spawn {
