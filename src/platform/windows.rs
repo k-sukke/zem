@@ -122,6 +122,11 @@ pub fn install_hint(_os: Os, tool: &str) -> Option<InstallHint> {
 }
 
 #[cfg(test)]
+pub fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_dir(target, link)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
