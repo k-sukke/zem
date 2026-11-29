@@ -85,9 +85,7 @@ pub enum ZemError {
     #[error("{} is corrupt: {message}", path.display())]
     #[diagnostic(
         code(zem::store::corrupt_registry),
-        help(
-            "zem cache cannot tell which stores projects still use. Move the file away, then run `zem sync` in each of your projects before `zem cache gc`"
-        )
+        help("{}", crate::store::registry::REGISTRY_HELP)
     )]
     CorruptRegistry { path: PathBuf, message: String },
 

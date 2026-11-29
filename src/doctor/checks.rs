@@ -391,3 +391,15 @@ fn project_checks(project: crate::Result<LoadedConfig>) -> Vec<Check> {
     }
     checks
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fix_commands_quote_arguments() {
+        assert_eq!(shell_quote("/p/app"), "/p/app");
+        assert_eq!(shell_quote(""), "''");
+        assert_eq!(shell_quote("/p/my app"), "'/p/my app'");
+    }
+}

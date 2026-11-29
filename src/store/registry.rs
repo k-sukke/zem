@@ -35,6 +35,9 @@ pub struct ProjectEntry {
     pub last_sync: u64,
 }
 
+/// What to do about a registry zem cannot read (shown by sync and `zem cache`).
+pub const REGISTRY_HELP: &str = "zem cache cannot tell which stores projects still use: move the file away, then run `zem sync` in each of your projects before `zem cache gc`";
+
 /// The registry tells gc which stores are in use, so a corrupt one is an error here.
 pub fn load(home: &ZemHome) -> Result<Registry> {
     match fsutil::read_json(&home.registry_path()) {
@@ -49,18 +52,18 @@ pub fn load(home: &ZemHome) -> Result<Registry> {
 pub fn record(home: &ZemHome, project_root: &Path, entry: ProjectEntry) -> Result<()> {
     let _lock = super::lock(home, "registry")?;
     let path: PathBuf = home.registry_path();
-    // Never block a sync over usage tracking, but never replace a corrupt registry either:
-    // a registry with only this project would let gc remove stores other projects use.
+    // Never block a sync over usage tracking, but never replace a registry zem could not
+    // read either: one with only this project would let gc remove stores other projects use.
     let mut registry = match load(home) {
         Ok(registry) => registry,
-        Err(err @ ZemError::CorruptRegistry { .. }) => {
+        Err(err) => {
             eprintln!(
-                "{} not recording this project: {err}",
-                console::style("warning:").yellow().bold()
+                "{} not recording this project in {}: {err}\n  {REGISTRY_HELP}",
+                console::style("warning:").yellow().bold(),
+                path.display()
             );
             return Ok(());
         }
-        Err(err) => return Err(err),
     };
     registry
         .projects
