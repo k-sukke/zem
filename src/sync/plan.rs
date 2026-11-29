@@ -28,7 +28,6 @@ pub struct SyncPlan {
     /// A branch revision whose commit is not pinned yet; sync resolves it and calls
     /// [`SyncPlan::pin_commit`] so the shared workspace never follows a moving branch.
     pub unresolved_branch: bool,
-    pub venv_key: VenvKey,
     pub venv_name: String,
     /// Where `venv_name` lives. The venv sync uses can be a sibling of this one.
     pub venv_dir: PathBuf,
@@ -73,7 +72,6 @@ pub fn plan(loaded: &LoadedConfig, home: &ZemHome) -> Result<SyncPlan> {
         west_dir: venv::west_dir(home, &cfg.python.version),
         venv_name: venv_key.dir_name(),
         venv_dir: home.venv_dir(&venv_key),
-        venv_key,
         sdk_version: cfg.sdk.version.clone(),
         sdk_dir,
         lock,
@@ -102,7 +100,6 @@ impl SyncPlan {
         self.workspace_key = workspace_key;
         self.venv_name = venv_key.dir_name();
         self.venv_dir = home.venv_dir(&venv_key);
-        self.venv_key = venv_key;
         self.unresolved_branch = false;
     }
 
