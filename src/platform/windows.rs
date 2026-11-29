@@ -29,6 +29,8 @@ pub const STRICT_ENV_ALLOWLIST: &[&str] = &[
     "PROGRAMDATA",
     "PROGRAMFILES",
     "PROGRAMFILES(X86)",
+    // 64-bit Program Files even from 32-bit processes; west's stm32cubeprogrammer runner reads it.
+    "PROGRAMW6432",
     "NUMBER_OF_PROCESSORS",
     "PROCESSOR_ARCHITECTURE",
     "HTTP_PROXY",
@@ -121,6 +123,54 @@ pub fn install_hint(_os: Os, tool: &str) -> Option<InstallHint> {
     }
 }
 
+/// The runner reads the install path from the registry (`HKCU\Software\SEGGER\J-Link`), then
+/// falls back to `JLink.exe` on PATH.
+pub fn jlink_lookup() -> Vec<super::ToolCandidate> {
+    use super::ToolCandidate::{File, OnPath};
+    let mut candidates: Vec<_> = registry_value(r"HKCU\Software\SEGGER\J-Link", "InstallPath")
+        .map(|dir| File(PathBuf::from(dir).join("JLink.exe")))
+        .into_iter()
+        .collect();
+    candidates.push(OnPath("JLink"));
+    candidates
+}
+
+/// PATH, then `%PROGRAMFILES(X86)%`, then `%PROGRAMW6432%`.
+pub fn stm32cubeprogrammer_lookup() -> Vec<super::ToolCandidate> {
+    use super::ToolCandidate::{File, OnPath};
+    let cli =
+        Path::new(r"STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe");
+    let mut candidates = vec![OnPath("STM32_Programmer_CLI")];
+    for var in ["PROGRAMFILES(X86)", "PROGRAMW6432"] {
+        if let Some(dir) = std::env::var_os(var) {
+            candidates.push(File(PathBuf::from(dir).join(cli)));
+        }
+    }
+    candidates
+}
+
+/// A `REG_SZ` value read with `reg query`, which every Windows has.
+fn registry_value(key: &str, name: &str) -> Option<String> {
+    let output = std::process::Command::new("reg")
+        .args(["query", key, "/v", name])
+        .output()
+        .ok()?;
+    parse_reg_query(&String::from_utf8_lossy(&output.stdout), name)
+}
+
+fn parse_reg_query(out: &str, name: &str) -> Option<String> {
+    out.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix(name)?.trim_start();
+        let value = rest.strip_prefix("REG_SZ")?.trim();
+        (!value.is_empty()).then(|| value.to_string())
+    })
+}
+
+#[cfg(test)]
+pub fn make_executable(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 #[cfg(test)]
 pub fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::windows::fs::symlink_dir(target, link)
@@ -129,6 +179,16 @@ pub fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_reg_query_output() {
+        let out = "\r\nHKEY_CURRENT_USER\\Software\\SEGGER\\J-Link\r\n    InstallPath    REG_SZ    C:\\Program Files\\SEGGER\\JLink_V794\r\n\r\n";
+        assert_eq!(
+            parse_reg_query(out, "InstallPath").as_deref(),
+            Some(r"C:\Program Files\SEGGER\JLink_V794")
+        );
+        assert_eq!(parse_reg_query("", "InstallPath"), None);
+    }
 
     #[test]
     fn env_keys_are_case_insensitive() {

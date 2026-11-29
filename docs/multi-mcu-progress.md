@@ -100,7 +100,7 @@ CodeRabbit がレビューしないため、#8 から順にセルフレビュー
 | 9-2 | 軽微 | `ResolvedTarget` が `&'static VendorProfile` を持ち、`derive(Debug)` でプロファイル全体（ボード表など）が出力される。テスト失敗時や `{:?}` の出力が読みにくい | `VendorProfile` の `Debug` を `id` だけにする | 対応済み |
 | 9-3 | 軽微 | 古い `state.json` を読むと「corrupt。ファイルを消して `zem sync`」と出るが、実際は `zem sync` だけで上書きされる | ヒントを「`zem sync` を実行」に寄せる | 対応済み |
 | 9-4 | 確認 | プロファイルの環境変数が `env_prefixes` / `env_vars` / `notable_env_vars` の 3 つに分かれていて、やや複雑 | 除外（分離）と警告（doctor）で目的が違うので現状維持 | 見送り |
-| 9-5 | 確認 | 全ベンダーの変数を除外するので、将来ランナー（J-Link 等）が必要とする変数まで消える可能性 | S5 でランナー要件と allowlist を扱うときに考える | S5 で対応 |
+| 9-5 | 確認 | 全ベンダーの変数を除外するので、将来ランナー（J-Link 等）が必要とする変数まで消える可能性 | S5 でランナー要件と allowlist を扱うときに考える | 対応済み（`feat/doctor-flash`、`docs/host-tools.md` §4） |
 
 ### #10 S8-1: 複数ベンダーのフィクスチャ・文言
 

@@ -141,6 +141,30 @@ pub fn to_cmake_path(p: &Path) -> String {
     imp::to_cmake_path(p)
 }
 
+/// Where a west runner looks for its host tool, in the runner's own order: a program name
+/// searched on PATH, or a fixed file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolCandidate {
+    OnPath(&'static str),
+    File(PathBuf),
+}
+
+/// How west's jlink runner finds J-Link Commander on this OS (`jlink.py`).
+pub fn jlink_lookup() -> Vec<ToolCandidate> {
+    imp::jlink_lookup()
+}
+
+/// How west's stm32cubeprogrammer runner finds `STM32_Programmer_CLI` on this OS.
+pub fn stm32cubeprogrammer_lookup() -> Vec<ToolCandidate> {
+    imp::stm32cubeprogrammer_lookup()
+}
+
+/// Mark a file executable (a no-op on Windows, where the extension decides).
+#[cfg(test)]
+pub fn make_executable(path: &Path) -> io::Result<()> {
+    imp::make_executable(path)
+}
+
 /// Create a directory symlink. On Windows this needs Developer Mode or admin rights.
 #[cfg(test)]
 pub fn symlink_dir(target: &Path, link: &Path) -> io::Result<()> {

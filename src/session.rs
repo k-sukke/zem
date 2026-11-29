@@ -24,6 +24,13 @@ pub struct Session {
 impl Session {
     /// Never syncs implicitly: a stale or missing environment is an error pointing at `zem sync`.
     pub fn open(cwd: &Path) -> Result<Self> {
+        let session = Self::load(cwd)?;
+        session.write_west_config()?;
+        Ok(session)
+    }
+
+    /// Like [`Session::open`], but leaves the project's west config alone (for `zem doctor`).
+    pub fn load(cwd: &Path) -> Result<Self> {
         let loaded = config::load(cwd)?;
         let home = ZemHome::resolve()?;
         let project = ProjectDir::new(&loaded.root, &home)?;
@@ -31,14 +38,17 @@ impl Session {
             reason: "this project has not been synced yet".to_string(),
         })?;
         check(&state, &loaded, &home)?;
-        let session = Session {
+        Ok(Session {
             loaded,
             home,
             project,
             state,
-        };
-        session.write_west_config()?;
-        Ok(session)
+        })
+    }
+
+    /// What zem passes to `west build -b`.
+    pub fn board(&self) -> &str {
+        &self.state.target.board
     }
 
     pub fn config(&self) -> &ZemConfig {

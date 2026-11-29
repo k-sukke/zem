@@ -122,6 +122,38 @@ pub fn install_hint(os: Os, tool: &str) -> Option<InstallHint> {
     }
 }
 
+/// Not on Windows, the runner runs `JLinkExe` from PATH and nothing else.
+pub fn jlink_lookup() -> Vec<super::ToolCandidate> {
+    vec![super::ToolCandidate::OnPath("JLinkExe")]
+}
+
+/// Linux: PATH, then `~/STMicroelectronics/...`. macOS: only the app bundle, never PATH.
+pub fn stm32cubeprogrammer_lookup() -> Vec<super::ToolCandidate> {
+    use super::ToolCandidate::{File, OnPath};
+    let bin = Path::new("STMicroelectronics/STM32Cube/STM32CubeProgrammer");
+    if cfg!(target_os = "macos") {
+        vec![File(Path::new("/Applications").join(bin).join(
+            "STM32CubeProgrammer.app/Contents/MacOs/bin/STM32_Programmer_CLI",
+        ))]
+    } else {
+        let mut candidates = vec![OnPath("STM32_Programmer_CLI")];
+        if let Some(home) = std::env::var_os("HOME") {
+            candidates.push(File(
+                PathBuf::from(home)
+                    .join(bin)
+                    .join("bin/STM32_Programmer_CLI"),
+            ));
+        }
+        candidates
+    }
+}
+
+#[cfg(test)]
+pub fn make_executable(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+}
+
 #[cfg(test)]
 pub fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
@@ -130,6 +162,15 @@ pub fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jlink_lookup_skips_the_jdks_jlink() {
+        // The JDK ships `jlink`, which a case-insensitive file system would match as `JLink`.
+        assert_eq!(
+            jlink_lookup(),
+            [super::super::ToolCandidate::OnPath("JLinkExe")]
+        );
+    }
 
     #[test]
     fn extracts_tar_xz_with_permissions() {

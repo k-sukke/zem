@@ -33,6 +33,10 @@ pub fn is_denied(key: &OsStr) -> bool {
             .any(|p| upper.starts_with(p))
 }
 
+/// Variables west's flash and debug runners read for their own settings. Only the user sets
+/// them, so strict mode keeps them like `[env].passthrough` would.
+const RUNNER_ENV_VARS: &[&str] = &["ESPTOOL_PORT", "PYOCD_DAPARG", "BMP_GDB_SERIAL", "T32_DIR"];
+
 /// Kept in `[env].isolation = "strict"` mode (besides PATH and `[env].passthrough`).
 /// A trailing `*` in the platform table matches a prefix.
 pub fn is_strict_allowed(key: &OsStr) -> bool {
@@ -41,6 +45,7 @@ pub fn is_strict_allowed(key: &OsStr) -> bool {
     };
     platform::strict_env_allowlist()
         .iter()
+        .chain(RUNNER_ENV_VARS)
         .any(|entry| match entry.strip_suffix('*') {
             Some(prefix) => key
                 .get(..prefix.len())
@@ -78,6 +83,13 @@ pub fn is_python_env_bin(entry: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_keeps_runner_settings() {
+        assert!(is_strict_allowed(OsStr::new("PYOCD_DAPARG")));
+        assert!(is_strict_allowed(OsStr::new("ESPTOOL_PORT")));
+        assert!(!is_strict_allowed(OsStr::new("PICO_SDK_PATH")));
+    }
 
     #[test]
     fn detects_python_environments_by_marker() {
