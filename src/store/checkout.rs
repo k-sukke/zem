@@ -69,28 +69,10 @@ fn record(workspace: &Path, rel: &Path, key: &Path) -> Result<()> {
 /// in one call (APFS copy-on-write: blocks are shared, files are independent); elsewhere, or
 /// if that fails, files are hard-linked by [`link_tree`].
 pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    if clone_tree(src, dst) {
+    if crate::platform::clone_tree(src, dst) {
         return Ok(());
     }
     link_tree(src, dst).map(|_| ())
-}
-
-/// `clonefile(2)` of a whole directory. `dst` is inside a staging directory, so whatever a
-/// failure (another volume, not APFS) leaves goes with it.
-#[cfg(target_os = "macos")]
-fn clone_tree(src: &Path, dst: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let (Ok(src), Ok(dst)) = (
-        std::ffi::CString::new(src.as_os_str().as_bytes()),
-        std::ffi::CString::new(dst.as_os_str().as_bytes()),
-    ) else {
-        return false;
-    };
-    /// `CLONE_NOFOLLOW` of <sys/clonefile.h>: do not follow a symlink at `src`.
-    const CLONE_NOFOLLOW: u32 = 0x0001;
-    // SAFETY: both are valid NUL-terminated paths for the duration of the call.
-    unsafe { libc::clonefile(src.as_ptr(), dst.as_ptr(), CLONE_NOFOLLOW) == 0 }
 }
 
 /// Projects that keep a checkout of their own: those whose directory holds another project
@@ -144,7 +126,7 @@ pub fn link_tree(src: &Path, dst: &Path) -> Result<usize> {
                 pending.push(rel);
             } else if kind.is_symlink() {
                 let target = fs::read_link(&s).map_err(ZemError::io(&s))?;
-                symlink(&target, &d).map_err(ZemError::io(&d))?;
+                crate::platform::symlink_file(&target, &d).map_err(ZemError::io(&d))?;
             } else if per_workspace(&rel) {
                 fs::copy(&s, &d).map_err(ZemError::io(&d))?;
             } else {
@@ -154,16 +136,6 @@ pub fn link_tree(src: &Path, dst: &Path) -> Result<usize> {
         }
     }
     Ok(linked)
-}
-
-#[cfg(unix)]
-fn symlink(target: &Path, at: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(target, at)
-}
-
-#[cfg(not(unix))]
-fn symlink(target: &Path, at: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_file(target, at)
 }
 
 /// Whether `dir` is a checkout of `commit` with no changes to its tracked files, so it can be
@@ -257,7 +229,6 @@ pub struct Wanted {
 /// clean checkout of, so west finds it cloned at its commit and fetches only the rest.
 /// Returns the projects copied, with where they were put. `skip` names projects that must not
 /// be shared (submodules). Callers must hold the workspace lock.
-#[cfg(unix)]
 pub fn prelink(
     home: &ZemHome,
     env: &EnvBuilder,
@@ -267,6 +238,9 @@ pub fn prelink(
     skip: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, PathBuf>> {
     let mut copied = BTreeMap::new();
+    if !crate::platform::shares_checkouts() {
+        return Ok(copied);
+    }
     // Outer directories first: a project nested in another is then copied into the outer
     // one's copy rather than making the outer one look present.
     let mut wanted: Vec<&Wanted> = wanted.iter().collect();
@@ -304,19 +278,6 @@ pub fn prelink(
         }
     }
     Ok(copied)
-}
-
-/// Not checked on Windows yet: nothing is copied, west fetches everything.
-#[cfg(not(unix))]
-pub fn prelink(
-    _home: &ZemHome,
-    _env: &EnvBuilder,
-    _runner: &Runner,
-    _workspace: &Path,
-    _wanted: &[Wanted],
-    _skip: &BTreeSet<String>,
-) -> Result<BTreeMap<String, PathBuf>> {
-    Ok(BTreeMap::new())
 }
 
 /// After `west update`: keep only the copies that are where west put their project. A copy
@@ -365,7 +326,6 @@ pub fn with_submodules(manifest: &str) -> BTreeSet<String> {
 /// workspace's marker is written, so an interrupted share is redone by the next sync.
 /// `copied` names the projects [`prelink`] already copied from the store.
 /// Project paths do not change: each stays a real directory in the workspace.
-#[cfg(unix)]
 pub fn share(
     home: &ZemHome,
     env: &EnvBuilder,
@@ -375,6 +335,9 @@ pub fn share(
     copied: &BTreeSet<String>,
     state: WorkspaceState,
 ) -> Result<WorkspaceState> {
+    if !crate::platform::shares_checkouts() {
+        return Ok(state);
+    }
     // Leftovers of an earlier, interrupted share of this workspace.
     for entry in fs::read_dir(workspace).into_iter().flatten().flatten() {
         if entry
@@ -402,20 +365,6 @@ pub fn share(
         }
         record(workspace, &project.rel, &key)?;
     }
-    Ok(state)
-}
-
-/// Not checked on Windows yet (git and hard links on NTFS): projects keep their own checkout.
-#[cfg(not(unix))]
-pub fn share(
-    _home: &ZemHome,
-    _env: &EnvBuilder,
-    _runner: &Runner,
-    _workspace: &Path,
-    _frozen: &str,
-    _copied: &BTreeSet<String>,
-    state: WorkspaceState,
-) -> Result<WorkspaceState> {
     Ok(state)
 }
 
@@ -469,10 +418,8 @@ mod tests {
         assert!(!lock_name(&a).contains('/'));
     }
 
-    #[cfg(unix)]
-    fn inode(path: &Path) -> u64 {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(path).unwrap().ino()
+    fn inode(path: &Path) -> Option<(u64, u64)> {
+        crate::platform::file_identity(path)
     }
 
     /// The one checkout the store holds in these tests.
@@ -495,9 +442,11 @@ mod tests {
         store_checkout(home).join("f")
     }
 
-    #[cfg(unix)]
     #[test]
     fn link_tree_links_files_and_copies_git_metadata() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("src");
         std::fs::create_dir_all(src.join(".git").join("objects").join("pack")).unwrap();
@@ -509,7 +458,7 @@ mod tests {
             "p",
         )
         .unwrap();
-        std::os::unix::fs::symlink("kernel/sched.c", src.join("link")).unwrap();
+        crate::platform::symlink_file(Path::new("kernel/sched.c"), &src.join("link")).unwrap();
         let dst = tmp.path().join("dst");
         assert_eq!(link_tree(&src, &dst).unwrap(), 2);
         let same = |rel: &str| inode(&src.join(rel)) == inode(&dst.join(rel));
@@ -531,7 +480,6 @@ mod tests {
     }
 
     /// A git repository with one commit, and that commit.
-    #[cfg(unix)]
     fn repo(dir: &Path) -> String {
         std::fs::create_dir_all(dir).unwrap();
         git(dir, &["init", "-q"]);
@@ -547,7 +495,6 @@ mod tests {
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
-    #[cfg(unix)]
     fn git(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git")
             .arg("-C")
@@ -564,7 +511,6 @@ mod tests {
     }
 
     /// A workspace with a fresh clone of `url` at `modules/lib`, shared.
-    #[cfg(unix)]
     fn share_clone(home: &ZemHome, ws: &str, url: &str, commit: &str) -> PathBuf {
         let workspace = home.workspaces_dir().join(ws);
         std::fs::create_dir_all(workspace.join("modules")).unwrap();
@@ -589,9 +535,11 @@ mod tests {
         at
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_shared_copy_changed_in_place_is_not_copied_again() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let home = ZemHome::new(tmp.path().join("zh"));
         let remote = tmp.path().join("remote");
@@ -606,9 +554,11 @@ mod tests {
         assert_eq!(std::fs::read_to_string(store_file(&home)).unwrap(), "x");
     }
 
-    #[cfg(unix)]
     #[test]
     fn prelink_copies_only_clean_checkouts_at_commits() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let home = ZemHome::new(tmp.path().join("zh"));
         let remote = tmp.path().join("remote");
@@ -666,9 +616,11 @@ mod tests {
         assert!(again.is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn prelink_skips_a_changed_shared_copy() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let home = ZemHome::new(tmp.path().join("zh"));
         let remote = tmp.path().join("remote");
@@ -727,9 +679,11 @@ mod tests {
         assert_eq!(found, ["a", "c"]);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_failed_link_keeps_the_workspace_checkout() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let home = ZemHome::new(tmp.path().join("zh"));
         let remote = tmp.path().join("remote");
@@ -743,9 +697,11 @@ mod tests {
         assert!(linked(&home.workspaces_dir().join("ws-a")).is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn shares_a_commit_once_and_links_both_workspaces() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let home = ZemHome::new(tmp.path().join("zh"));
         let remote = tmp.path().join("remote");
