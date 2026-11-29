@@ -155,7 +155,9 @@ CodeRabbit がレビューしないため、#8 から順にセルフレビュー
 2. ~~**課題 1: 自作ボードの対応**（§8.1）~~ — `feat/custom-boards` で対応。プロジェクトの `boards/` と `[target].board_roots` を探す。
    モジュールの `board_root`・独自 SoC（`SOC_ROOT`）・ボード拡張（`extend:`）は未対応のまま（README の Known limitations）。
 3. **課題 2: 他社 MCU の書き込み・モニターを含むツールチェーン**（§8.2）。2 社目の RP2040 / RP2350 は `feat/rp2040` でビルドまで対応（§9）。
-   残りは書き込みツールとモニター。
+   残りは書き込みツールとモニター。方針は「zem は環境管理だけ、書き込み・モニターは west の従来のやり方」（ユーザー合意、2026-11-29）。
+   どのツールを隔離環境に整備できるかと理由は `docs/host-tools.md`。pyOCD（run-test の requirements）は対応済み。
+   OpenOCD などの取得（§2）と、J-Link などの検出・案内（§3）は長期の課題。
 4. S4b: SDK のバージョンごとの配置（`SdkLayout`）。Zephyr v4.2 は SDK 0.17.2 なので、対応する Zephyr を上げるときに SDK 1.x の実物で確認してから。
 
 ## 8. 残る課題

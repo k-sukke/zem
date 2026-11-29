@@ -58,7 +58,7 @@ S1・S2 は**新しい MCU を足す前に必ず**済ませる。S3 は 2 ベン
 |---|---|---|
 | `Soc::toolchain` | ESP32 の Xtensa は SoC ごと、RISC-V は `riscv64-zephyr-elf` | Arm は `arm-zephyr-eabi`、arm64 は `aarch64-zephyr-elf` など、アーキテクチャ単位で決まるものが多い。Xtensa だけは SoC（ベンダー）ごと |
 | `store/sdk.rs` の `toolchain_gcc` | `<sdk>/<toolchain>/bin/<toolchain>-gcc` で導入済みかを判定 | Zephyr SDK 1.x ではアセット名・ディレクトリ構成が 0.17 系から変わっている可能性がある（`gnu/` 配下への移動、LLVM の同梱など。要確認）。対応 Zephyr を上げると SDK も上がるので、MCU 追加と同時期に問題になる |
-| `store/venv.rs` | `scripts/requirements-base.txt` だけを入れる | pyOCD など書き込み・デバッグ用の Python パッケージは `requirements-run-test.txt` などにあり、入っていない（ESP32 は hal_espressif 同梱の esptool を使うので問題が出ていない） |
+| `store/venv.rs` | `scripts/requirements-base.txt` だけを入れる（→ run-test も入れるよう対応済み、`docs/host-tools.md`） | pyOCD など書き込み・デバッグ用の Python パッケージは `requirements-run-test.txt` などにあり、入っていない（ESP32 は hal_espressif 同梱の esptool を使うので問題が出ていない） |
 
 ### 2.4 書き込み・doctor・環境分離
 

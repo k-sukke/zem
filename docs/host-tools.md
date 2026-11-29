@@ -1,0 +1,72 @@
+# 書き込み・デバッグ用ホストツールの整備範囲
+
+zem の責務はインストールと環境の管理であり、書き込み・モニター・デバッグは west と Zephyr の従来のやり方に任せる
+（`west flash -r <runner>`、`west rtt`、`west debug`、`west espressif monitor`、snippet の `cdc-acm-console` / `rtt-console`、
+任意のシリアルターミナル）。zem が受け持つのは、それらが zem の隔離環境の中でもそのまま動くようにすることだけで、
+`zem monitor` のような独自コマンドは作らない。
+
+この文書は、ホスト側のツールのうち、どこまでを zem が隔離環境に整備できるかと、できないものの理由をまとめる（2026-11-29）。
+
+## 1. venv に入る（zem が完全に管理する）
+
+Python パッケージは、プロジェクトの venv（`~/.zem/venvs/`）に入れれば、OS 側に何も要らない。
+
+| ツール | 用途 | 状態 |
+|---|---|---|
+| pyserial（`miniterm`） | シリアルモニター（`zem run python -m serial.tools.miniterm <port> 115200`） | 対応済み（`requirements-base.txt`） |
+| psutil | `west flash -r uf2` | 対応済み（`requirements-base.txt`） |
+| pyOCD | CMSIS-DAP（Raspberry Pi Debug Probe など）での `west flash -r pyocd`、`west rtt` | `requirements-run-test.txt` を入れるようにして対応。libusb は依存パッケージ（`libusb-package`）が同梱する |
+
+ESP32 の esptool は venv ではなく `hal_espressif` に同梱のものを使う（zem が入れるものはない）。
+
+venv には Zephyr の `requirements-base.txt` と `requirements-run-test.txt` を入れる。
+`requirements.txt`（全部入り）のうち、build-test と compliance は Zephyr 自身の CI 用なので入れない。
+extras には NXP の書き込みに使う `spsdk` / `lpc_checksum` があるので、NXP のプロファイルを足すときに必要な分を入れる。
+
+**注意**: run-test は Zephyr のバージョンが上がると重くなる。upstream の `main` には `opencv-python`・`numpy` などが加わっている。
+重くなりすぎたら、ファイル全体ではなく `pyocd` だけを入れる形に切り替える。
+
+**ボードごとの違い**: pyOCD のランナーがあるかはボード次第。Zephyr v4.2 では、`rpi_pico` にはあるが `rpi_pico2` にはない
+（upstream の `main` で追加済み）。
+`west rtt` を使うには、イメージに RTT が要る。RP2040 / RP2350 では `segger` モジュールがあるときだけ RTT が有効になるので、
+`[modules].features = ["segger"]` と `-DSNIPPET=rtt-console` の両方が要る。
+
+## 2. zem が取得できる（長期的な課題）
+
+再配布できるオープンなライセンスで、macOS・Windows・Linux 向けのビルド済みバイナリがあるもの。
+uv や Zephyr SDK と同じく `~/.zem/tools` に取得して管理できる。
+
+| ツール | 配布元 | ライセンス | 注意点 |
+|---|---|---|---|
+| OpenOCD | xPack OpenOCD | GPL | RP2350 は新しいビルドでないと対応していない可能性がある（要確認） |
+| picotool | Raspberry Pi の pico-sdk-tools リリース | BSD-3 | |
+| probe-rs | GitHub リリース | MIT / Apache-2.0 | Zephyr にランナーがある |
+| Zephyr SDK のホストツール | Zephyr SDK | 各ツールのライセンス | Linux 版しかない（OpenOCD などを含む）。macOS と Windows は個別の配布に頼る |
+
+従来のやり方（パッケージマネージャや公式インストーラ）より一歩踏み込むので、最初は §4 の doctor による検出と案内だけにする。
+取得まで行うのは、利用者の要望が出てからにする。
+
+## 3. zem では整備できない（検出と案内だけ）
+
+| ツール | 理由 |
+|---|---|
+| SEGGER J-Link | ダウンロード時に利用規約への同意が要り、無断の再配布は禁止。zem が代わりに同意して取得するのは筋が悪い。Windows では USB ドライバも入る |
+| STM32CubeProgrammer | ST のサイトでライセンス同意と登録（ログインまたはメールアドレス）が要る（要再確認）。インストーラがドライバも入れる |
+| NXP LinkServer | アカウントとライセンス同意が要る |
+| nrfutil（Nordic） | 無料で直接ダウンロードできるが、独自ライセンスで再配布の条件がはっきりしない。また `nrfutil device` は内部で J-Link を使うので、§2 に移しても J-Link は利用者が入れる必要がある（要再確認） |
+
+### ツールに関係なく OS 側で要るもの
+
+管理者権限が要るか、利用者の環境の外にある設定で、zem は触れない。
+
+- **Linux**: プローブやシリアルを一般ユーザーで開くための udev ルールと、`dialout` / `plugdev` グループへの追加（root が要る）。
+- **Windows**: USB ドライバ。たとえば picotool で RP2040 の BOOTSEL を扱うには、Zadig などで WinUSB を入れる必要がある（管理者権限が要る）。
+- **macOS**: 通常は追加の設定は要らない。
+
+## 4. 今後の作業
+
+1. **doctor に Flash の項目を足す**: ビルドの `runners.yaml`（ボードの `board.cmake` が挙げるランナーと既定のランナー）を読み、
+   必要なホストツールが見つかるかを示す。見つからなければ、§2・§3 の入手先と、`-r uf2` のように追加のツールが要らないランナーを案内する。
+2. **strict モードでもツールを通す**: J-Link などのインストール先が strict モードで PATH から外れないようにする（`docs/multi-mcu-progress.md` §6 の 9-5）。
+3. **§2 のツールの取得**: 要望が出てから検討する。
+4. **README** に、ランナーの切り替え（`west flash -r`）、`west rtt`（`segger` と `rtt-console` が必要）、snippet によるコンソールの切り替えを載せる（済み）。

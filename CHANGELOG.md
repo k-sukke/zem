@@ -10,6 +10,15 @@ Releases before 0.3.0 are listed on the [GitHub releases page](https://github.co
   Zephyr board on these SoCs build with the Arm toolchain and `hal_rpi_pico`. Flashing and monitoring them is not
   set up by zem yet (`zem west flash -r uf2` works with a board in BOOTSEL mode).
 - Arm targets get Zephyr's CMSIS modules (`cmsis`, `cmsis_6`), whichever the Zephyr release's `west.yml` has.
+- The project venv also gets Zephyr's `requirements-run-test.txt`, which brings pyOCD for `west flash -r pyocd`
+  and `west rtt`.
+
+### Changed
+
+- An older `zem.lock` no longer matches: pyOCD and its dependencies are new.
+  - Without `--locked`, `zem sync` updates the lock, unless the lock pins `pylink-square` 2.x, which pyOCD excludes
+    (`pylink-square<2`). Resolution then fails, and zem points to `zem sync --update`.
+  - With `--locked`, every older lock fails; regenerate it once with `zem sync --update`.
 
 ## 0.3.1
 

@@ -29,8 +29,14 @@ use crate::lockfile;
 use crate::platform;
 use crate::process::Runner;
 
-/// Zephyr's base requirements, relative to the zephyr checkout.
-pub const REQUIREMENTS_BASE: &str = "scripts/requirements-base.txt";
+/// Zephyr's requirements installed into project venvs, relative to the zephyr checkout: the
+/// base set, plus run-test for the flash and debug tools west's runners import (pyOCD for
+/// `west flash -r pyocd` and `west rtt`). Build-test and compliance are for Zephyr's own CI;
+/// extras holds vendor tools (NXP's spsdk) to add with that vendor's profile.
+pub const REQUIREMENTS: &[&str] = &[
+    "scripts/requirements-base.txt",
+    "scripts/requirements-run-test.txt",
+];
 
 /// Layout of a venv's marker. Bumped whenever the meaning of a venv changes, which makes every
 /// older venv get rebuilt.
@@ -107,14 +113,14 @@ impl Builder<'_> {
     fn install(
         &self,
         dir: &Path,
-        requirements: Option<&Path>,
+        requirements: &[PathBuf],
         constraints: Option<&Path>,
         packages: &[String],
     ) -> Result<()> {
         let mut cmd = self.env.command(self.uv);
         cmd.args(["pip", "install", "--python"])
             .arg(platform::venv_python(dir));
-        if let Some(requirements) = requirements {
+        for requirements in requirements {
             cmd.arg("-r").arg(requirements);
         }
         if let Some(constraints) = constraints {
@@ -180,7 +186,7 @@ pub fn ensure_west(builder: &Builder, python: &str) -> Result<Outcome> {
     builder.retire(&dir)?;
     builder.build(&dir, || {
         builder.create(python, &dir)?;
-        builder.install(&dir, None, None, &["west".to_string()])?;
+        builder.install(&dir, &[], None, &["west".to_string()])?;
         let packages = builder.freeze(&dir)?;
         write_marker(
             &dir,
@@ -237,8 +243,12 @@ pub fn ensure_project(
     pinned: Option<(&[String], &Path)>,
     verify: impl FnOnce(&[String]) -> Result<()>,
 ) -> Result<(Outcome, Vec<String>)> {
-    let req = zephyr_base.join(REQUIREMENTS_BASE);
-    let text = std::fs::read_to_string(&req).map_err(ZemError::io(&req))?;
+    let reqs: Vec<PathBuf> = REQUIREMENTS.iter().map(|r| zephyr_base.join(r)).collect();
+    let mut text = String::new();
+    for req in &reqs {
+        text.push_str(&std::fs::read_to_string(req).map_err(ZemError::io(req))?);
+        text.push('\0');
+    }
     let python = cfg.version.trim();
     let packages = build_packages(cfg);
     let digest = requirements_digest(&text, &packages);
@@ -254,12 +264,14 @@ pub fn ensure_project(
     builder.retire(dir)?;
     let frozen = builder.build(dir, || {
         builder.create(python, dir)?;
-        builder.install(
-            dir,
-            Some(&req),
-            pinned.map(|(_, constraints)| constraints),
-            &packages,
-        )?;
+        builder
+            .install(
+                dir,
+                &reqs,
+                pinned.map(|(_, constraints)| constraints),
+                &packages,
+            )
+            .map_err(|e| if pinned.is_some() { pin_hint(e) } else { e })?;
         let frozen = builder.freeze(dir)?;
         verify(&frozen)?;
         write_marker(
@@ -275,6 +287,32 @@ pub fn ensure_project(
     })?;
     Ok((Outcome::Created, frozen))
 }
+
+/// An install against zem.lock's pins fails when the requirements moved on (a newer Zephyr
+/// or zem asks for packages the pins exclude); re-resolving is the way out.
+fn pin_hint(err: ZemError) -> ZemError {
+    match err {
+        ZemError::CommandFailed {
+            command,
+            status,
+            tail,
+            advice,
+        } if tail.contains(UNSATISFIABLE) => ZemError::CommandFailed {
+            command,
+            status,
+            tail,
+            advice: Some(format!(
+                "zem.lock pins Python packages that conflict with the current requirements; \
+                 run `zem sync --update` to re-resolve them{}",
+                advice.map(|a| format!("; {a}")).unwrap_or_default()
+            )),
+        },
+        other => other,
+    }
+}
+
+/// What uv prints when the requirements and constraints cannot be resolved together.
+const UNSATISFIABLE: &str = "No solution found when resolving dependencies";
 
 pub fn requirements_digest(requirements: &str, packages: &[String]) -> String {
     let mut input = String::from("zem-requirements-v2\0");
@@ -329,6 +367,36 @@ mod tests {
         assert_eq!(build_packages(&cfg), ["cmake", "ninja", "pytest", "ruff"]);
         cfg.install_cmake_ninja = false;
         assert_eq!(build_packages(&cfg), ["pytest", "ruff"]);
+    }
+
+    fn failed(tail: &str, advice: Option<&str>) -> ZemError {
+        ZemError::CommandFailed {
+            command: "uv pip install".into(),
+            status: "exit status: 1".into(),
+            tail: tail.into(),
+            advice: advice.map(String::from),
+        }
+    }
+
+    fn advice(err: ZemError) -> Option<String> {
+        match err {
+            ZemError::CommandFailed { advice, .. } => advice,
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn pin_hint_only_for_resolution_conflicts() {
+        let conflict = "error: No solution found when resolving dependencies:\n  cause: ...";
+        let hint = advice(pin_hint(failed(conflict, Some("full log: x")))).unwrap();
+        assert!(hint.starts_with("zem.lock pins"), "{hint}");
+        assert!(hint.ends_with("; full log: x"), "{hint}");
+        // Network or build failures keep their own advice: re-resolving would not help.
+        let offline = "error: Failed to fetch: `https://pypi.org/simple/pyocd/`";
+        assert_eq!(
+            advice(pin_hint(failed(offline, Some("full log: x")))).as_deref(),
+            Some("full log: x")
+        );
     }
 
     #[test]
