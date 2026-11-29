@@ -25,6 +25,11 @@ Releases before 0.3.0 are listed on the [GitHub releases page](https://github.co
     SDK toolchains. `zem sync --locked` requires west.yml to resolve exactly to it.
   - `zem west` / `run` / `shell` / `env` also ask for a sync when `west.yml` changed.
   - The shared west venv installs west 1.4 or later.
+  - Boards are also looked up in the `board_root` of every module of the workspace (imported ones included), and the
+    pip requirements files that a module's `zephyr/module.yml` lists (`package-managers: pip:`) are installed into
+    the project venv. Importing more modules can therefore add Python packages and change the pins in `zem.lock`.
+  - A `zephyr` project that neither imports Zephyr's west.yml nor names `west-commands` is rejected, since `west
+    build` would not exist; the west.yml `zem init --offline` writes names them.
 
 ## 0.3.4
 

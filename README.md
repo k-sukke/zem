@@ -186,8 +186,10 @@ Sync runs eight steps. When nothing has changed, subsequent runs finish in about
 2. Resolve west.yml (branches and tags become commits; `zem.lock` supplies them when west.yml has not changed)
 3. West workspace (`west init` / `west update` for a manifest that has none yet, shallow-fetching only the pinned
    commits, then `west manifest --freeze`)
-4. Board check (against `board.yml` / `soc.yml` in the Zephyr tree and the project's `boards/`)
-5. Python requirements (Zephyr's, plus `[python].requirements`; the project venv)
+4. Board check (against `board.yml` / `soc.yml` in the Zephyr tree, the project's `boards/` and the modules'
+   `board_root`s)
+5. Python requirements (Zephyr's, the pip requirements in the `zephyr/module.yml` of every project the workspace
+   has, imported ones included, and `[python].requirements`; the project venv)
 6. Zephyr SDK (the version that Zephyr requires, with only the needed toolchains)
 7. Binary blobs (`west blobs fetch` for the modules in `[blobs].accept`)
 8. Project state (`.zem/state.json`, `zem.lock`)
@@ -268,7 +270,8 @@ zem copies west.yml into `~/.zem/workspaces/ws-<hash>/`, named after the manifes
 pinned, so the same manifest is fetched once however many projects use it. Branches (in west.yml or in a manifest
 it imports) are pinned to their current commit in `zem.lock` and only move with `zem sync --update`. A revision must
 be a branch, a tag or a full 40-character SHA. `west.yml` must sit at the project root, list a project
-named `zephyr` (or import one), and not use `self: import:` (manifest files inside the project's own repository);
+named `zephyr` (or import one) that imports Zephyr's west.yml or names `west-commands: scripts/west-commands.yml`
+(Zephyr's `west build`, `flash` and `blobs`), and not use `self: import:` (manifest files inside the project's own repository);
 `self: west-commands:` is ignored.
 
 
@@ -428,6 +431,21 @@ my-product/
 When the project's `boards/` defines a board, `zem sync` searches it before Zephyr's own boards and `zem west build`
 passes the project directory to Zephyr as `BOARD_ROOT`.
 
+Boards shared by several products go in a Zephyr module: a repository listed in west.yml whose `zephyr/module.yml`
+names a board root. Zephyr and `zem sync` then find its boards like Zephyr's own:
+
+```yaml
+# zephyr/module.yml of git@github.com:acme/zephyr-boards
+name: acme-boards
+build:
+  settings:
+    board_root: .           # holds boards/acme/acme_sensor/
+package-managers:
+  pip:
+    requirement-files:      # installed into the project venv by `zem sync`
+      - scripts/requirements.txt
+```
+
 Copying an existing board (for example `boards/seeed/xiao_esp32c3` in Zephyr) and renaming it is the quickest
 start. The SoC must still be one Zephyr defines; a board name defined in two roots is an error, as in Zephyr.
 For small changes to an existing board (an LED or a bus on other pins), a devicetree overlay
@@ -439,8 +457,13 @@ For small changes to an existing board (an LED or a bus on other pins), a device
 
 Details and the plan are in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progress.md) (Japanese).
 
-1. **Custom boards: boards only.** Boards in the project's `boards/` work. Boards in a Zephyr module's `board_root`,
-   custom SoCs (`SOC_ROOT`) and board extensions (`board.yml` with `extend:`) are not read by `zem sync` yet.
+1. **Custom boards: boards only.** Boards in the project's `boards/` and in a module's `board_root` work. Custom SoCs
+   (`SOC_ROOT`) and board extensions (`board.yml` with `extend:`) are not read by `zem sync` yet, and `zem init`
+   cannot find a board that only a module defines (it writes a west.yml without modules; add them yourself).
+   The project's own `zephyr/module.yml` (as in Zephyr's example-application) is not read: west.yml is copied into
+   `~/.zem`, so the project is not a module of the workspace. Its `boards/` still works; for its other roots, add
+   `list(APPEND ZEPHYR_EXTRA_MODULES ${CMAKE_CURRENT_SOURCE_DIR})` before `find_package(Zephyr)` in `CMakeLists.txt`,
+   and list its Python requirements in `[python].requirements`.
 2. **Host tools for flashing and debugging.** zem manages the environment and leaves flashing, monitoring and
    debugging to west. Python-based tools (pyOCD, pyserial) are in the project venv, and ESP32's esptool comes with
    `hal_espressif`. Native tools (OpenOCD, J-Link, STM32CubeProgrammer, ...) you install yourself. After a build,

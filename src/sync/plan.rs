@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn branches_leave_the_workspace_to_sync() {
         let (tmp, loaded) = project(
-            "manifest:\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n      revision: main\n",
+            "manifest:\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n      west-commands: scripts/west-commands.yml\n      revision: main\n",
         );
         let plan = plan(&loaded, &ZemHome::new(tmp.path().join("zh"))).unwrap();
         assert_eq!(plan.board, "esp32s3_devkitc");
@@ -174,7 +174,7 @@ mod tests {
     fn commits_name_the_workspace_up_front() {
         let sha = "413b789deb391d3a37d06b463288a5fe765ee57e";
         let (tmp, loaded) = project(&format!(
-            "manifest:\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n      revision: {sha}\n"
+            "manifest:\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n      west-commands: scripts/west-commands.yml\n      revision: {sha}\n"
         ));
         let home = ZemHome::new(tmp.path().join("zh"));
         let dir = plan(&loaded, &home).unwrap().workspace_dir.unwrap();

@@ -14,6 +14,7 @@ use crate::fsutil;
 use crate::home::keys::sha256_hex;
 use crate::home::{VenvKey, WorkspaceKey, ZemHome};
 use crate::lockfile::{self, Lockfile, ManifestLock, Pins, ProjectLock, PythonLock, SdkLock};
+use crate::manifest::module_yml::{self, ZephyrModule};
 use crate::manifest::{ZEPHYR_PROJECT, override_revisions};
 use crate::platform;
 use crate::process::Runner;
@@ -158,20 +159,87 @@ pub fn run(
     result
 }
 
-/// The project's own requirements files, and a digest of their content.
-fn project_requirements(loaded: &LoadedConfig) -> Result<(Vec<PathBuf>, String)> {
-    let mut digest = String::from("zem-project-requirements-v1");
+/// The requirements files of the project (`[python].requirements`) and of its modules
+/// (module.yml `package-managers: pip:`), and a digest of their content.
+fn requirements(loaded: &LoadedConfig, modules: &[ZephyrModule]) -> Result<(Vec<PathBuf>, String)> {
+    let mut digest = String::from("zem-project-requirements-v2");
     let mut paths = Vec::new();
-    for rel in &loaded.config.python.requirements {
-        let path = rel.to_path(&loaded.root);
-        let text = std::fs::read_to_string(&path).map_err(ZemError::io(&path))?;
+    let files = loaded
+        .config
+        .python
+        .requirements
+        .iter()
+        .map(|rel| (rel.as_str().to_string(), rel.to_path(&loaded.root), None))
+        .chain(modules.iter().flat_map(|m| {
+            m.pip_requirements.iter().map(move |path| {
+                let shown = path.strip_prefix(&m.dir).unwrap_or(path);
+                (
+                    format!("{}:{}", m.project, shown.display()),
+                    path.clone(),
+                    Some(m),
+                )
+            })
+        }));
+    for (label, path, module) in files {
+        let text = match (std::fs::read_to_string(&path), module) {
+            (Ok(text), _) => text,
+            (Err(e), Some(m)) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(ZemError::ManifestInvalid {
+                    path: m.dir.join("zephyr").join("module.yml"),
+                    message: format!(
+                        "module `{}` lists the pip requirements file {}, which does not exist",
+                        m.project,
+                        path.display()
+                    ),
+                    help: "fix `package-managers: pip: requirement-files:` of that module, or pin \
+                           it in west.yml to a commit that has the file"
+                        .to_string(),
+                });
+            }
+            (Err(e), _) => return Err(ZemError::io(&path)(e)),
+        };
         digest.push('\0');
-        digest.push_str(rel.as_str());
+        digest.push_str(&label);
         digest.push('\0');
         digest.push_str(&text);
         paths.push(path);
     }
     Ok((paths, sha256_hex(digest.as_bytes())))
+}
+
+/// The modules' board roots that hold `boards/`, as (project, canonical root), leaving out
+/// roots already searched (`searched`, and Zephyr itself) however they are spelled.
+fn module_board_roots(
+    modules: &[ZephyrModule],
+    searched: &[PathBuf],
+    zephyr_base: &Path,
+) -> Vec<(String, PathBuf)> {
+    let identity = |p: &Path| platform::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut seen: Vec<PathBuf> = searched
+        .iter()
+        .map(|p| identity(p))
+        .chain([identity(zephyr_base)])
+        .collect();
+    let mut roots = Vec::new();
+    for module in modules {
+        let Some(root) = &module.board_root else {
+            continue;
+        };
+        let root = identity(root);
+        if root.join("boards").is_dir() && !seen.contains(&root) {
+            seen.push(root.clone());
+            roots.push((module.project.clone(), root));
+        }
+    }
+    roots
+}
+
+/// The Zephyr modules among the workspace's projects, by project name.
+fn zephyr_modules(ws: &WorkspaceState) -> Result<Vec<ZephyrModule>> {
+    ws.projects
+        .iter()
+        .filter_map(|(name, p)| module_yml::read(name, &p.path).transpose())
+        .collect()
 }
 
 /// Modules the board usually builds with that Zephyr's west.yml has but the resolved manifest
@@ -244,7 +312,6 @@ fn run_steps(
         }
         None => None,
     };
-    let (requirements, requirements_sha256) = project_requirements(loaded)?;
 
     steps.begin("Python environment");
     let uv = uv::ensure(home)?;
@@ -361,8 +428,11 @@ fn run_steps(
     pins.verify_projects(&projects)?;
 
     // The board is looked up in the fetched tree and the project's boards/.
+    let modules = zephyr_modules(&ws)?;
+
+    // Zephyr's order: the project's board roots, then the modules', then Zephyr itself.
     steps.begin("Board");
-    let (board_roots, root_paths): (Vec<_>, Vec<PathBuf>) = board_yml::unique_roots(
+    let (board_roots, mut root_paths): (Vec<_>, Vec<PathBuf>) = board_yml::unique_roots(
         board_yml::defines_boards(&loaded.root)
             .then(RelPath::default)
             .into_iter()
@@ -374,6 +444,9 @@ fn run_steps(
     )?
     .into_iter()
     .unzip();
+    // Zephyr finds the modules' board roots itself, so only the project's go to BOARD_ROOT.
+    let module_roots = module_board_roots(&modules, &root_paths, &ws.zephyr_base);
+    root_paths.extend(module_roots.iter().map(|(_, root)| root.clone()));
     let zephyr_revision = manifest
         .projects()
         .iter()
@@ -382,7 +455,12 @@ fn run_steps(
         .unwrap_or_else(|| "(imported)".to_string());
     let target = board_yml::resolve(&ws.zephyr_base, &root_paths, &plan.board, &zephyr_revision)?;
     let mut board_detail = format!("{} ({} / {})", target.board, target.soc, target.arch);
-    if !target.board_dir.starts_with(&ws.zephyr_base) {
+    if let Some((project, _)) = module_roots
+        .iter()
+        .find(|(_, root)| target.board_dir.starts_with(root))
+    {
+        board_detail.push_str(&format!(", from module {project}"));
+    } else if !target.board_dir.starts_with(&ws.zephyr_base) {
         let dir = &target.board_dir;
         let shown = dir.strip_prefix(&loaded.root).unwrap_or(dir);
         board_detail.push_str(&format!(", custom board in {}", shown.display()));
@@ -397,6 +475,7 @@ fn run_steps(
     }
 
     steps.begin("Python requirements");
+    let (requirements, requirements_sha256) = requirements(loaded, &modules)?;
     let venv_key = VenvKey::new(
         &ws_key,
         &cfg.python.version,
@@ -574,4 +653,96 @@ fn run_steps(
     drop(ws_locks);
 
     Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    fn module(project: &str, dir: &Path, board_root: Option<PathBuf>) -> ZephyrModule {
+        ZephyrModule {
+            project: project.into(),
+            name: project.into(),
+            dir: dir.to_path_buf(),
+            board_root,
+            pip_requirements: Vec::new(),
+            has_blobs: false,
+        }
+    }
+
+    #[test]
+    fn module_board_roots_skip_repeats_and_roots_without_boards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path();
+        for dir in [
+            "zephyr/boards",
+            "a/boards",
+            "shared/boards",
+            "app/boards",
+            "empty",
+        ] {
+            fs::create_dir_all(ws.join(dir)).unwrap();
+        }
+        let modules = [
+            module("a", &ws.join("a"), Some(ws.join("a"))),
+            // `../shared`, spelled differently by two modules: searched once.
+            module(
+                "b",
+                &ws.join("b"),
+                Some(ws.join("b").join("..").join("shared")),
+            ),
+            module("c", &ws.join("c"), Some(ws.join("shared"))),
+            module("d", &ws.join("d"), Some(ws.join("empty"))),
+            module("e", &ws.join("e"), None),
+            // The project's root and Zephyr are searched already.
+            module("f", &ws.join("f"), Some(ws.join("app"))),
+            module("g", &ws.join("g"), Some(ws.join("zephyr"))),
+        ];
+        fs::create_dir_all(ws.join("b")).unwrap();
+        let roots = module_board_roots(&modules, &[ws.join("app")], &ws.join("zephyr"));
+        let projects: Vec<_> = roots.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(projects, ["a", "b"]);
+        assert_eq!(
+            roots[1].1,
+            platform::canonicalize(&ws.join("shared")).unwrap()
+        );
+    }
+
+    #[test]
+    fn module_requirements_follow_the_project_and_change_the_digest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("zem.toml"),
+            "[target]\nboard = \"b\"\n[python]\nrequirements = [\"req.txt\"]\n",
+        )
+        .unwrap();
+        fs::write(root.join("west.yml"), "manifest: {}\n").unwrap();
+        fs::write(root.join("req.txt"), "a\n").unwrap();
+        let loaded = crate::config::load(&root).unwrap();
+        let dir = tmp.path().join("acme");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("requirements.txt"), "b\n").unwrap();
+        let mut acme = module("acme", &dir, None);
+        acme.pip_requirements = vec![dir.join("requirements.txt")];
+
+        let (paths, digest) = requirements(&loaded, std::slice::from_ref(&acme)).unwrap();
+        assert_eq!(
+            paths,
+            [loaded.root.join("req.txt"), dir.join("requirements.txt")]
+        );
+        fs::write(dir.join("requirements.txt"), "b>=2\n").unwrap();
+        let (_, changed) = requirements(&loaded, std::slice::from_ref(&acme)).unwrap();
+        assert_ne!(digest, changed);
+
+        fs::remove_file(dir.join("requirements.txt")).unwrap();
+        let err = requirements(&loaded, &[acme]).unwrap_err().to_string();
+        assert!(
+            err.contains("module `acme`") && err.contains("module.yml"),
+            "{err}"
+        );
+    }
 }

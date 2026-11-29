@@ -1,6 +1,6 @@
 # プロジェクトの west.yml と併用する設計
 
-> 状態: **承認済み（2026-11-29）。ステップ 1 を実装済み**（§6 に、実装で設計から変えた点を記録）
+> 状態: **承認済み（2026-11-29）。ステップ 1、2 を実装済み**（§6 に、実装で設計から変えた点を記録）
 > 作成: 2026-11-29。対象: v0.3.4 の次
 > 前提: 既存の `zem.toml` / `zem.lock` / `state.json` との互換性は持たない。移行コードも書かない
 > 制約: 2026-12-09 の Zephyr meetup が終わるまで main は変えない。デモ環境（Homebrew の zem v0.3.4 と既存の `~/.zem`）には触れない
@@ -314,3 +314,9 @@ zem を通さない素の `west` は、zem の workspace を知らないので�
   - west.yml 自身の `group-filter` で無効になるプロジェクトは、リビジョンを解決しない。短縮した SHA は「40 桁で書く」と案内する。
   - `--locked` の不一致は、項目ごとに名前を出す（SDK のツールチェーンは SDK を入れる前に確かめる）。
   - `url-base` のない remote、west.yml があるときの `--zephyr-version`（無視する旨を警告）、ブランチを指す init 用のボード情報（毎回取り直す）。
+- **ステップ 2 で足した点**:
+  - import のない `zephyr` プロジェクトには、Zephyr の拡張コマンド（`west build` / `flash` / `blobs`）がない。west.yml を書いてみて分かった。`west-commands: scripts/west-commands.yml` も import もない場合は、sync の前にエラーにする。`zem init --offline` の west.yml には `west-commands` を書く（あとで import を足しても、west は重複を問題にしないことを確認済み）。
+  - モジュールの `board_root` で見つかったボードは、`BOARD_ROOT` には渡さない（Zephyr が自分でモジュールから拾う）。`boards/` のない `board_root` は無視する（Zephyr と同じ）。
+  - モジュールの pip requirements は、プロジェクト名の順で入れ、中身を venv の鍵に含める。
+- **v1 の制約（CodeRabbit の指摘から）**: ロックで上書きする import 先のプロジェクトが、それ自身も `import:` を持ち、しかもロックのコミットと現在のコミットとで import する中身が違う場合（多段の import がブランチを指す構成）、凍結後にリビジョンを差し替えても、ロック時点の import の結果は再現できない。
+  この場合、`--locked` はプロジェクト一覧の不一致としてエラーになる（黙って違うものを使うことはない）。`--locked` を付けない sync は、解決した結果でロックを更新する（`updated zem.lock` と表示される）。多段の import をロックどおりに解決するには、import の解決中にリビジョンを差し替える必要があり、v1 のスコープ外とする。

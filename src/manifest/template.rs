@@ -32,7 +32,9 @@ pub fn render(revision: &str, modules: Option<&[String]>) -> String {
             }
         }
         _ => out.push_str(
-            "      # To fetch modules of Zephyr's own west.yml (the board's HAL, ...), add:\n      \
+            "      # Zephyr's west commands (build, flash, blobs, ...); an import below brings them too.\n      \
+             west-commands: scripts/west-commands.yml\n      \
+             # To fetch modules of Zephyr's own west.yml (the board's HAL, ...), add:\n      \
              # import:\n      #   name-allowlist:\n      #     - hal_xxx\n",
         ),
     }
