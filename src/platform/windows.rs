@@ -172,26 +172,28 @@ pub fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::windows::fs::symlink_dir(target, link)
 }
 
-pub const SHARES_CHECKOUTS: bool = true;
-
 /// No clone: NTFS has none (ReFS block cloning is left out), so trees are hard-linked.
 pub fn clone_tree(_src: &Path, _dst: &Path) -> bool {
     false
 }
 
-pub fn is_dir_symlink(kind: &std::fs::FileType, _path: &Path) -> bool {
-    std::os::windows::fs::FileTypeExt::is_symlink_dir(kind)
-}
-
-pub fn copy_symlink(target: &Path, link: &Path, to_dir: bool) -> std::io::Result<()> {
-    if to_dir {
-        std::os::windows::fs::symlink_dir(target, link)
+pub fn copy_symlink(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
+    let target = std::fs::read_link(src)?;
+    if std::fs::symlink_metadata(src)?.file_type().is_symlink_dir() {
+        symlink_dir(target, dst)
     } else {
-        std::os::windows::fs::symlink_file(target, link)
+        symlink_file(target, dst)
     }
 }
 
-pub fn metadata_identity(_meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+#[cfg(test)]
+pub fn symlink_file(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_file(target, link)
+}
+
+#[cfg(test)]
+pub fn file_identity(_path: &Path) -> Option<(u64, u64)> {
     None
 }
 

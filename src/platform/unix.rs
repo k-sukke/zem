@@ -151,8 +151,6 @@ pub fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
-pub const SHARES_CHECKOUTS: bool = true;
-
 /// `clonefile(2)` of a whole directory: blocks are shared copy-on-write, files independent.
 #[cfg(target_os = "macos")]
 pub fn clone_tree(src: &Path, dst: &Path) -> bool {
@@ -175,16 +173,19 @@ pub fn clone_tree(_src: &Path, _dst: &Path) -> bool {
     false
 }
 
-pub fn is_dir_symlink(_kind: &std::fs::FileType, path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.is_dir())
+pub fn copy_symlink(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(std::fs::read_link(src)?, dst)
 }
 
-pub fn copy_symlink(target: &Path, link: &Path, _to_dir: bool) -> std::io::Result<()> {
+#[cfg(test)]
+pub fn symlink_file(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
-pub fn metadata_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+#[cfg(test)]
+pub fn file_identity(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
     Some((meta.dev(), meta.ino()))
 }
 

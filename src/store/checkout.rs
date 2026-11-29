@@ -129,9 +129,7 @@ pub fn link_tree(src: &Path, dst: &Path) -> Result<usize> {
             if kind.is_dir() {
                 pending.push(rel);
             } else if kind.is_symlink() {
-                let target = fs::read_link(&s).map_err(ZemError::io(&s))?;
-                let to_dir = crate::platform::is_dir_symlink(&kind, &s);
-                crate::platform::copy_symlink(&target, &d, to_dir).map_err(ZemError::io(&d))?;
+                crate::platform::copy_symlink(&s, &d).map_err(ZemError::io(&d))?;
             } else if per_workspace(&rel) {
                 fs::copy(&s, &d).map_err(ZemError::io(&d))?;
             } else {
@@ -251,9 +249,6 @@ pub fn prelink(
     skip: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, PathBuf>> {
     let mut copied = BTreeMap::new();
-    if !crate::platform::shares_checkouts() {
-        return Ok(copied);
-    }
     // Outer directories first: a project nested in another is then copied into the outer
     // one's copy rather than making the outer one look present.
     let mut wanted: Vec<&Wanted> = wanted.iter().collect();
@@ -348,9 +343,6 @@ pub fn share(
     copied: &BTreeSet<String>,
     state: WorkspaceState,
 ) -> Result<WorkspaceState> {
-    if !crate::platform::shares_checkouts() {
-        return Ok(state);
-    }
     // Leftovers of an earlier, interrupted share of this workspace.
     for entry in fs::read_dir(workspace).into_iter().flatten().flatten() {
         if entry
@@ -588,9 +580,6 @@ mod tests {
 
     #[test]
     fn link_tree_links_files_and_copies_git_metadata() {
-        if !crate::platform::shares_checkouts() {
-            return;
-        }
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("src");
         std::fs::create_dir_all(src.join(".git").join("objects").join("pack")).unwrap();
@@ -602,9 +591,8 @@ mod tests {
             "p",
         )
         .unwrap();
-        crate::platform::copy_symlink(Path::new("kernel/sched.c"), &src.join("link"), false)
-            .unwrap();
-        crate::platform::copy_symlink(Path::new("kernel"), &src.join("dirlink"), true).unwrap();
+        crate::platform::symlink_file(Path::new("kernel/sched.c"), &src.join("link")).unwrap();
+        crate::platform::symlink_dir(Path::new("kernel"), &src.join("dirlink")).unwrap();
         let dst = tmp.path().join("dst");
         assert_eq!(link_tree(&src, &dst).unwrap(), 2);
         assert_eq!(
@@ -692,9 +680,6 @@ mod tests {
 
     #[test]
     fn a_shared_copy_changed_in_place_is_not_copied_again() {
-        if !crate::platform::shares_checkouts() {
-            return;
-        }
         let tmp = tempfile::tempdir().unwrap();
         let home = ZemHome::new(tmp.path().join("zh"));
         let remote = tmp.path().join("remote");
@@ -711,9 +696,6 @@ mod tests {
 
     #[test]
     fn prelink_copies_only_clean_checkouts_at_commits() {
-        if !crate::platform::shares_checkouts() {
-            return;
-        }
         let tmp = tempfile::tempdir().unwrap();
         let home = ZemHome::new(tmp.path().join("zh"));
         let remote = tmp.path().join("remote");
@@ -773,9 +755,6 @@ mod tests {
 
     #[test]
     fn prelink_skips_a_changed_shared_copy() {
-        if !crate::platform::shares_checkouts() {
-            return;
-        }
         let tmp = tempfile::tempdir().unwrap();
         let home = ZemHome::new(tmp.path().join("zh"));
         let remote = tmp.path().join("remote");
@@ -836,9 +815,6 @@ mod tests {
 
     #[test]
     fn a_failed_link_keeps_the_workspace_checkout() {
-        if !crate::platform::shares_checkouts() {
-            return;
-        }
         let tmp = tempfile::tempdir().unwrap();
         let home = ZemHome::new(tmp.path().join("zh"));
         let remote = tmp.path().join("remote");
@@ -854,9 +830,6 @@ mod tests {
 
     #[test]
     fn shares_a_commit_once_and_links_both_workspaces() {
-        if !crate::platform::shares_checkouts() {
-            return;
-        }
         let tmp = tempfile::tempdir().unwrap();
         let home = ZemHome::new(tmp.path().join("zh"));
         let remote = tmp.path().join("remote");
