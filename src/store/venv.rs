@@ -24,10 +24,10 @@ use crate::error::{Result, ZemError};
 use crate::fsutil;
 use crate::home::keys::sha256_hex;
 use crate::home::{WestVenvKey, ZemHome};
-use crate::lock::FileLock;
 use crate::lockfile;
 use crate::platform;
 use crate::process::Runner;
+use crate::store::FileLock;
 
 /// Zephyr's requirements installed into project venvs, relative to the zephyr checkout: the
 /// base set, plus run-test for the flash and debug tools west's runners import (pyOCD for

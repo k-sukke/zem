@@ -6,7 +6,6 @@ pub mod env;
 pub mod error;
 pub mod fsutil;
 pub mod home;
-pub mod lock;
 pub mod lockfile;
 pub mod manifest;
 pub mod platform;

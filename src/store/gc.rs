@@ -15,8 +15,8 @@ use crate::config::CONFIG_FILE_NAME;
 use crate::error::{Result, ZemError};
 use crate::fsutil;
 use crate::home::ZemHome;
-use crate::lock::FileLock;
 use crate::project::{PROJECT_STATE_DIR, ProjectState, STATE_FILE};
+use crate::store::FileLock;
 
 const SDK_DIR_PREFIX: &str = "zephyr-sdk-";
 /// Staging prefix used by older zem versions during SDK extraction.
