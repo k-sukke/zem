@@ -30,6 +30,11 @@ Releases before 0.3.0 are listed on the [GitHub releases page](https://github.co
     the project venv. Importing more modules can therefore add Python packages and change the pins in `zem.lock`.
   - A `zephyr` project that neither imports Zephyr's west.yml nor names `west-commands` is rejected, since `west
     build` would not exist; the west.yml `zem init --offline` writes names them.
+  - `[blobs].accept` must name projects whose `zephyr/module.yml` lists blobs; their blobs are fetched by module name.
+  - `zem west update` and `zem west init` refuse to run: the workspace belongs to zem and is shared.
+  - Strict isolation keeps the variables git needs for private repositories (`SSH_AUTH_SOCK` on every OS,
+    `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `SSH_ASKPASS`, `GCM_*`, `GIT_CONFIG_*`, `GIT_SSL_CAINFO`, ...). `zem sync` and
+    `zem west` drop `GIT_DIR`, `GIT_WORK_TREE` and related variables, unless `[env].passthrough` lists them.
 
 ## 0.3.4
 
