@@ -14,9 +14,13 @@ use super::{MARKER_SCHEMA, read_marker, write_marker};
 use crate::env::EnvBuilder;
 use crate::error::{Result, ZemError};
 use crate::fsutil;
-use crate::manifest::{FrozenProject, MANIFEST_DIR, ZEPHYR_PROJECT, frozen_projects, is_sha};
+use crate::home::ZemHome;
+use crate::manifest::{
+    FrozenProject, MANIFEST_DIR, ProjectManifest, ZEPHYR_PROJECT, frozen_projects, is_sha,
+};
 use crate::platform;
 use crate::process::Runner;
+use crate::store::checkout::{self, Wanted};
 
 const WEST_YML: &str = "west.yml";
 /// The pinned manifest a workspace was created from, kept next to the frozen one so the
@@ -37,6 +41,9 @@ pub struct WorkspaceStore<'a> {
     pub west: &'a Path,
     pub env: &'a EnvBuilder,
     pub runner: &'a Runner,
+    /// The ZEM_HOME whose shared checkouts a new workspace is filled from and added to;
+    /// `None` keeps every project's checkout in the workspace.
+    pub checkouts: Option<&'a ZemHome>,
 }
 
 /// One project of a fetched workspace.
@@ -96,17 +103,16 @@ impl WorkspaceStore<'_> {
     }
 
     /// Callers must hold the workspace lock. An existing workspace is only updated again with
-    /// `force_update` (to repair its checkouts); its manifest never changes. A new workspace
-    /// goes through `share` (given its frozen manifest) before its marker is written, so a
-    /// sync interrupted there leaves an incomplete workspace that the next sync redoes.
-    pub fn ensure(
-        &self,
-        source: Source<'_>,
-        force_update: bool,
-        share: impl FnOnce(&str, WorkspaceState) -> Result<WorkspaceState>,
-    ) -> Result<WorkspaceState> {
+    /// `force_update` (to repair its checkouts); its manifest never changes.
+    ///
+    /// A new workspace is first given copies of the shared checkouts it can use (so west
+    /// fetches only the rest), and what it fetched is shared once it is frozen. Both happen
+    /// before its marker is written: a sync interrupted there leaves an incomplete workspace,
+    /// which the next sync redoes.
+    pub fn ensure(&self, source: Source<'_>, force_update: bool) -> Result<WorkspaceState> {
         let previous = self.marker();
         let created = previous.is_none();
+        let mut copied = BTreeSet::new();
         if created {
             let (text, freeze) = match source {
                 Source::Pinned(text) => (text, true),
@@ -124,6 +130,9 @@ impl WorkspaceStore<'_> {
                 cmd.args(["init", "-l"]).arg(self.dir.join(MANIFEST_DIR));
                 self.runner.run(&mut cmd)?;
             }
+            if let Some(home) = self.checkouts {
+                copied = self.prelink(home, text)?;
+            }
             self.update()?;
             if freeze {
                 let mut cmd = self.west();
@@ -136,8 +145,17 @@ impl WorkspaceStore<'_> {
         }
 
         let mut state = self.read_state(created)?;
-        if created {
-            state = share(&self.manifest_text()?, state)?;
+        if created && let Some(home) = self.checkouts {
+            let frozen = self.manifest_text()?;
+            state = checkout::share(
+                home,
+                self.env,
+                self.runner,
+                self.dir,
+                &frozen,
+                &copied,
+                state,
+            )?;
         }
         write_marker(
             self.dir,
@@ -148,6 +166,55 @@ impl WorkspaceStore<'_> {
             },
         )?;
         Ok(state)
+    }
+
+    /// Copy what the store has before `west update`: the projects `manifest` lists, then the
+    /// ones its imports bring in, once the import sources are here to be read.
+    fn prelink(&self, home: &ZemHome, manifest: &str) -> Result<BTreeSet<String>> {
+        let skip = checkout::with_submodules(manifest);
+        let listed = ProjectManifest::parse(&self.manifest_path(), manifest)?;
+        let wanted: Vec<Wanted> = listed
+            .projects()
+            .iter()
+            .filter(|p| p.active)
+            .map(|p| Wanted {
+                name: p.name.clone(),
+                url: p.url.clone(),
+                commit: p.revision.clone(),
+                rel: PathBuf::from(&p.path),
+            })
+            .collect();
+        let mut copied = checkout::prelink(home, self.env, self.runner, self.dir, &wanted, &skip)?;
+        // Resolving imports reads the import sources, which only works when they were all
+        // copied; otherwise west fetches the imported projects as usual.
+        let mut cmd = self.west();
+        cmd.args(["manifest", "--resolve", "--active-only"]);
+        if let Ok(resolved) = self.runner.output(&mut cmd)
+            && let Ok(projects) = frozen_projects(&resolved)
+        {
+            let skip: BTreeSet<String> = skip
+                .into_iter()
+                .chain(checkout::with_submodules(&resolved))
+                .collect();
+            let imported: Vec<Wanted> = projects
+                .into_iter()
+                .map(|p| Wanted {
+                    name: p.name,
+                    url: p.url,
+                    commit: p.revision,
+                    rel: PathBuf::from(p.path),
+                })
+                .collect();
+            copied.extend(checkout::prelink(
+                home,
+                self.env,
+                self.runner,
+                self.dir,
+                &imported,
+                &skip,
+            )?);
+        }
+        Ok(copied)
     }
 
     /// Projects that the manifests imported by the pinned manifest name at a branch or tag,

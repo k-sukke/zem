@@ -17,6 +17,8 @@ pub struct TopProject {
     pub name: String,
     pub url: String,
     pub revision: String,
+    /// Where west puts it in the workspace (`path`, or the name).
+    pub path: String,
     /// False when the manifest's `group-filter` disables every group of the project.
     pub active: bool,
 }
@@ -178,11 +180,16 @@ impl ProjectManifest {
                 .filter_map(scalar)
                 .collect();
             let active = groups.is_empty() || groups.iter().any(|g| !disabled.contains(g));
+            let path = entry
+                .get("path")
+                .and_then(scalar)
+                .unwrap_or_else(|| name.clone());
             projects.push(TopProject {
                 index,
                 name,
                 url,
                 revision,
+                path,
                 active,
             });
         }
@@ -275,6 +282,8 @@ pub struct FrozenProject {
     pub name: String,
     pub url: String,
     pub revision: String,
+    /// Where west puts it in the workspace (`path`, or the name).
+    pub path: String,
 }
 
 fn frozen_entries(value: &Value) -> impl Iterator<Item = &Value> {
@@ -292,10 +301,15 @@ pub fn frozen_projects(text: &str) -> Result<Vec<FrozenProject>> {
     })?;
     Ok(frozen_entries(&value)
         .filter_map(|p| {
+            let name = scalar(p.get("name")?)?;
             Some(FrozenProject {
-                name: scalar(p.get("name")?)?,
                 url: scalar(p.get("url")?)?,
                 revision: scalar(p.get("revision")?)?,
+                path: p
+                    .get("path")
+                    .and_then(scalar)
+                    .unwrap_or_else(|| name.clone()),
+                name,
             })
         })
         .collect())
@@ -489,6 +503,8 @@ manifest:
         assert_eq!(projects.len(), 2);
         assert_eq!(projects[1].name, "hal_espressif");
         assert_eq!(projects[1].revision, "a".repeat(40));
+        assert_eq!(projects[0].path, "zephyr");
+        assert_eq!(projects[1].path, "modules/hal/espressif");
     }
 
     #[test]
