@@ -41,7 +41,7 @@ pub struct SyncPlan {
 
 pub fn plan(loaded: &LoadedConfig, home: &ZemHome) -> Result<SyncPlan> {
     let cfg = &loaded.config;
-    let validated = validate(cfg)?;
+    let mut validated = validate(cfg)?;
     let project = ProjectDir::new(&loaded.root, home)?;
     let lock = lockfile::read(&loaded.root)?;
 
@@ -59,6 +59,15 @@ pub fn plan(loaded: &LoadedConfig, home: &ZemHome) -> Result<SyncPlan> {
         SdkVersion::Auto => None,
     };
 
+    // `zem init` writes the expanded name itself, so only an existing zem.toml hears this.
+    if let Some(t) = &validated.target
+        && let Some(original) = &t.normalized_from
+    {
+        validated.warnings.push(format!(
+            "board `{original}` was expanded to `{}`; consider writing the full name in zem.toml",
+            t.board
+        ));
+    }
     let (workspace_key, venv_key) = keys(loaded, workspace_revision);
     let plan = SyncPlan {
         board: cfg.target.board.trim().to_string(),

@@ -125,11 +125,7 @@ pub fn run(ctx: &Context, args: InitArgs) -> Result<ExitCode> {
             vendor::supported()
         ),
     }
-    for warning in validated
-        .warnings
-        .iter()
-        .filter(|w| !w.contains("was expanded"))
-    {
+    for warning in &validated.warnings {
         eprintln!("{} {warning}", style("warning:").yellow().bold());
     }
     println!(

@@ -130,14 +130,6 @@ pub fn validate(cfg: &ZemConfig) -> Result<Validated> {
     }
 
     let target = board::resolve_static(&cfg.target.board, cfg.target.arch)?;
-    if let Some(t) = &target
-        && let Some(original) = &t.normalized_from
-    {
-        warnings.push(format!(
-            "board `{original}` was expanded to `{}`; consider writing the full name in zem.toml",
-            t.board
-        ));
-    }
 
     Ok(Validated {
         target,
@@ -241,10 +233,13 @@ mod tests {
     }
 
     #[test]
-    fn warns_on_branch_and_normalization() {
+    fn warns_on_branch_and_normalizes() {
+        // The expansion itself is reported by the sync plan, not here.
         let v = validate(&config("esp32s3_devkitc", "main")).unwrap();
-        assert_eq!(v.warnings.len(), 2, "{:?}", v.warnings);
-        assert_eq!(v.target.unwrap().board, "esp32s3_devkitc/esp32s3/procpu");
+        assert_eq!(v.warnings.len(), 1, "{:?}", v.warnings);
+        let t = v.target.unwrap();
+        assert_eq!(t.board, "esp32s3_devkitc/esp32s3/procpu");
+        assert_eq!(t.normalized_from.as_deref(), Some("esp32s3_devkitc"));
     }
 
     #[test]
