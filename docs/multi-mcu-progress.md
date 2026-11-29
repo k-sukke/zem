@@ -154,7 +154,8 @@ CodeRabbit がレビューしないため、#8 から順にセルフレビュー
 1. ~~v0.3.0 をリリースする~~（済み。Windows・Linux の実機確認も済み）。
 2. ~~**課題 1: 自作ボードの対応**（§8.1）~~ — `feat/custom-boards` で対応。プロジェクトの `boards/` と `[target].board_roots` を探す。
    モジュールの `board_root`・独自 SoC（`SOC_ROOT`）・ボード拡張（`extend:`）は未対応のまま（README の Known limitations）。
-3. **課題 2: 他社 MCU の書き込み・モニターを含むツールチェーン**（§8.2）。2 社目は RP2040 が最有力。
+3. **課題 2: 他社 MCU の書き込み・モニターを含むツールチェーン**（§8.2）。2 社目の RP2040 / RP2350 は `feat/rp2040` でビルドまで対応（§9）。
+   残りは書き込みツールとモニター。
 4. S4b: SDK のバージョンごとの配置（`SdkLayout`）。Zephyr v4.2 は SDK 0.17.2 なので、対応する Zephyr を上げるときに SDK 1.x の実物で確認してから。
 
 ## 8. 残る課題
@@ -201,3 +202,38 @@ CodeRabbit がレビューしないため、#8 から順にセルフレビュー
    doctor に Flash セクションを足す（ボードの `board.cmake` が挙げるランナーと、ホストで見つかったツールの突き合わせ）。
 3. モニター: `zem` が汎用のシリアルモニターを用意するか、`west` の拡張に任せるかを決める（pyserial の `miniterm` が venv にある）。
 4. strict モードで J-Link などが使う環境変数・PATH を通す仕組み（§6 の 9-5）。
+
+## 9. RP2040 で確かめた土台の効き（2026-11-29）
+
+2 社目（Raspberry Pi）のプロファイルを足して、#8〜#16 の土台がどこまで効いたかを確かめた。
+
+**そのまま効いたもの**（プロファイルのデータを足すだけで済んだ）
+
+| 土台 | RP2040 での結果 |
+|---|---|
+| ベンダーを `soc/<dir>` で判定（#13） | `soc/raspberrypi/` の SoC はすべて Raspberry Pi。プロファイルに SoC を全部並べなくてよい |
+| アーキテクチャを twister から取得（#13） | `arch: arm` から `arm-zephyr-eabi`。ツールチェーンの指定は不要 |
+| SDK のツールチェーン導入（S4a） | `arm-zephyr-eabi` を minimal SDK に追加で導入 |
+| CPU クラスタの補完（#12） | v4.2 の RP2350 はクラスタが `m33` だけだが、v4.3 で `hazard3`（RISC-V）が加わる。プロファイルの既定を `m33` にして、`rpi_pico2` → `rpi_pico2/rp2350a/m33`。`.../hazard3` は twister から RISC-V になる（中立レビューで指摘） |
+| ツリーからのボード解決（#11） | zem の一覧にない `adafruit_kb2040` もビルドできた |
+| 2 段 sync と追加のみの `west update`（#11） | `hal_rpi_pico`、続いて CMSIS を共有ワークスペースに追加 |
+| 環境変数・PATH の除外、USB 名（#9） | `PICO_*`、`~/.pico-sdk`、RP2040 BOOTSEL / Debug Probe の USB ID をデータとして追加 |
+| 自作ボード（#15） | ベンダーに依存しないため、RP2040 の自作ボードもそのまま使える |
+
+**足りなかったもの**
+
+1. **アーキテクチャ単位のモジュール**（この PR で対応）: Cortex-M は CMSIS が要る。どの CMSIS かは Zephyr のバージョンで変わる。
+   - v4.0: `cmsis` だけ
+   - v4.1: 両方あるが、M は `cmsis`
+   - v4.2: M は `cmsis_6`
+
+   ベンダー単位の `hal_modules` では表せないため、`Arch::modules()` を足した。その中から、リリースの `west.yml` にあるものだけを入れる。
+2. **書き込みツール（S5）**: `rpi_pico` の既定ランナーは OpenOCD。zem は用意も確認もしない。
+   `-r uf2` なら BOOTSEL のボードへのコピーだけで済み、psutil も venv にある。
+   doctor にも書き込みの項目がない。
+3. **モニター**: コンソールは UART0。`west espressif monitor` に当たるものがないので、汎用のシリアルモニターが要る（§8.2 の 3）。
+4. **ボード固有のモジュールと blobs**: `rpi_pico/rp2040/w` は、Wi-Fi チップの `hal_infineon` がないまま警告だけでビルドが通る。
+   `[modules].extra` で足せても、blobs は SoC のプロファイルの `blob_modules` しか取らない。
+   ボードの devicetree から必要なモジュールを決める仕組みは、まだない。
+5. **実機**: Raspberry Pi のボードが手元にないため、書き込みと起動は未確認。
+

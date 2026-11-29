@@ -1,7 +1,8 @@
 # zem — Zephyr Environment Manager
 
 A CLI that sets up an isolated Zephyr RTOS build and flash environment from a single declarative
-`zem.toml` — just say which board and which Zephyr version you want. Built for the ESP32 series.
+`zem.toml` — just say which board and which Zephyr version you want. Built for the ESP32 series; Raspberry Pi
+RP2040 / RP2350 boards build too.
 
 ```sh
 zem init --name blinky --board esp32_devkitc
@@ -20,12 +21,14 @@ zem west espressif monitor
 >     - Windows 11 on ARM (in a [UTM](https://mac.getutm.app/) virtual machine on macOS, running the x86_64 binary
 >       under emulation)
 >     - Ubuntu 24.04 LTS (aarch64, in a QEMU virtual machine on macOS with USB passthrough)
->   - a Seeed XIAO ESP32C3 (`xiao_esp32c3`) on macOS (Apple Silicon)
+>   - a Seeed XIAO ESP32C3 (`xiao_esp32c3`) on macOS (Apple Silicon), Windows 11 on ARM and Ubuntu 24.04 LTS
+>     (aarch64), both in UTM virtual machines on macOS
 >
 >   Native x86_64 Windows and x86_64 Linux have not been tested on real hardware.
->   ESP32-S3 / C6 have only been verified to build. Other SoCs and boards are untested.
-> - Only Espressif ESP32-series SoCs are supported, and only boards that are part of Zephyr: see
->   [Known limitations](#known-limitations).
+>   ESP32-S3 / C6 and Raspberry Pi RP2040 / RP2350 (`rpi_pico`, `rpi_pico2`, `xiao_rp2040`) have only been verified
+>   to build. Other SoCs and boards are untested.
+> - Espressif ESP32-series and Raspberry Pi RP2040 / RP2350 SoCs are supported. zem does not set up the host tools
+>   that flash and monitor Raspberry Pi boards: see [Known limitations](#known-limitations).
 > - The only Zephyr version tested is v4.2.0.
 >
 > Please report problems via Issues.
@@ -306,14 +309,25 @@ set = { FOO = "bar" }      # extra variables to set
 
 ## Supported boards
 
-Any board in Zephyr's `boards/` whose SoC is an Espressif ESP32-series SoC (ESP32, ESP32-S2, ESP32-S3, ESP32-C2,
-ESP32-C3, ESP32-C6, ESP32-H2) can be used, including boards zem has no entry for (`ttgo_t8c3`, `m5stack_atoms3`,
-`tdongle_s3`, ...). `zem sync` looks the board up in the fetched Zephyr tree (`board.yml`, `soc.yml` and the board's
+Any board in Zephyr's `boards/` (or a [custom board](#custom-boards)) whose SoC belongs to a supported vendor can be
+used, including boards zem has no entry for (`ttgo_t8c3`, `m5stack_atoms3`, `adafruit_kb2040`, ...):
+
+| Vendor | SoCs | Flash and monitor |
+|---|---|---|
+| Espressif | ESP32, ESP32-S2, ESP32-S3, ESP32-C2, ESP32-C3, ESP32-C6, ESP32-H2 | `zem west flash`, `zem west espressif monitor` (tools come with `hal_espressif`) |
+| Raspberry Pi | RP2040, RP2350 (Cortex-M33 core by default) | not set up by zem yet (see below) |
+
+`zem sync` looks the board up in the fetched Zephyr tree (`board.yml`, `soc.yml` and the board's
 twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module from there.
 
 - A board name without a CPU cluster gets the SoC's main core: `esp32s3_devkitc` becomes
   `esp32s3_devkitc/esp32s3/procpu`. Boards with several SoCs need the SoC in the name (`board/soc`).
 - ESP32-H2 requires a Zephyr newer than 4.2.
+- Arm targets also get Zephyr's CMSIS modules (`cmsis`, and `cmsis_6` from Zephyr v4.1 on).
+- Raspberry Pi boards: `zem west flash -r uf2` copies `zephyr.uf2` to a board held in BOOTSEL mode and needs no
+  other tools. The default runner of `rpi_pico` / `rpi_pico2` is OpenOCD, which needs an OpenOCD with RP2040 support
+  and a debug probe. The console is on UART0 (GPIO0/1) unless the application enables USB CDC ACM, so a USB-serial
+  adapter and any serial terminal are needed to see it.
 - `zem init` offers a short list of common boards; any other board name can be typed in.
 
 As noted above, only `esp32_devkitc` and `xiao_esp32c3` have been tested on real hardware.
@@ -362,12 +376,14 @@ Details and the plan are in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progre
 1. **Custom boards: boards only.** Boards in the project or in `[target].board_roots` work. Boards in a Zephyr
    module's `board_root`, custom SoCs (`SOC_ROOT`) and board extensions (`board.yml` with `extend:`) are not read
    by `zem sync` yet.
-2. **Only Espressif SoCs.** The structure for other vendors is in place (each vendor is one profile in
-   [`src/vendor/`](src/vendor/), and SoCs, architecture and toolchain are read from the Zephyr tree), but no other
-   vendor has a profile yet. Boards of other vendors stop `zem sync` at the Board step. Supporting them also needs the
-   host tools that flashing and monitoring use (J-Link, OpenOCD, pyOCD, picotool, nrfutil, ...): zem does not set
-   them up or check them yet. ESP32 boards are not affected, as their flasher and monitor come with
-   `hal_espressif`.
+2. **Flashing and monitoring beyond Espressif.** zem does not set up or check the host tools other vendors flash
+   with (OpenOCD, J-Link, pyOCD, picotool, nrfutil, ...), and has no serial monitor of its own. ESP32 boards are not
+   affected, as their flasher and monitor come with `hal_espressif`.
+3. **Only Espressif and Raspberry Pi SoCs.** Each vendor is one profile in [`src/vendor/`](src/vendor/); boards of
+   other vendors stop `zem sync` at the Board step.
+4. **Board-specific modules.** Modules a board needs beyond its SoC's HAL are not added. For example
+   `rpi_pico/rp2040/w` builds, but without its Wi-Fi chip's `hal_infineon` (and its blobs); listing it in
+   `[modules].extra` adds the module, but zem does not fetch blobs for extra modules.
 
 ## Development
 

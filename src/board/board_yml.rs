@@ -394,7 +394,34 @@ pub fn resolve(
         ResolutionSource::BoardYml,
     )?;
     resolved.board_dir = Some(board.dir);
+    let available = manifest_projects(zephyr_base);
+    resolved.hal_modules.extend(
+        arch.modules()
+            .iter()
+            .filter(|m| available.iter().any(|a| a == *m))
+            .map(|m| m.to_string()),
+    );
     Ok(resolved)
+}
+
+#[derive(Debug, Deserialize)]
+struct WestYml {
+    manifest: WestManifestSection,
+}
+
+#[derive(Debug, Deserialize)]
+struct WestManifestSection {
+    #[serde(default)]
+    projects: Vec<Named>,
+}
+
+/// Project names in the Zephyr release's own west.yml.
+fn manifest_projects(zephyr_base: &Path) -> Vec<String> {
+    fs::read_to_string(zephyr_base.join("west.yml"))
+        .ok()
+        .and_then(|text| serde_yaml_ng::from_str::<WestYml>(&text).ok())
+        .map(|w| w.manifest.projects.into_iter().map(|p| p.name).collect())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -535,7 +562,7 @@ mod tests {
     #[test]
     fn rejects_socs_without_a_vendor_profile() {
         let tree = fixtures::zephyr_tree();
-        for board in ["nucleo_f401re", "nrf5340dk", "rpi_pico"] {
+        for board in ["nucleo_f401re", "nrf5340dk"] {
             assert!(
                 matches!(
                     check(tree.path(), board),
@@ -831,5 +858,45 @@ mod tests {
         }
         let found = board_in(project.path(), "acme_sensor").unwrap();
         assert_eq!(found.name, "acme_sensor");
+    }
+
+    #[test]
+    fn resolves_raspberry_pi_boards() {
+        let tree = fixtures::zephyr_tree();
+        let t = check(tree.path(), "rpi_pico").unwrap();
+        assert_eq!(t.vendor.id, "raspberrypi");
+        assert_eq!((t.soc.as_str(), t.arch), ("rp2040", Arch::Arm));
+        assert_eq!(t.toolchains, ["arm-zephyr-eabi"]);
+        assert_eq!(t.hal_modules, ["hal_rpi_pico", "cmsis", "cmsis_6"]);
+        assert!(t.blob_modules.is_empty());
+        // Espressif targets get no architecture modules.
+        let t = check(tree.path(), "esp32c3_devkitm").unwrap();
+        assert_eq!(t.hal_modules, ["hal_espressif"]);
+    }
+
+    #[test]
+    fn rp2350_defaults_to_the_arm_core() {
+        let tree = fixtures::zephyr_tree();
+        let t = check(tree.path(), "rpi_pico2").unwrap();
+        assert_eq!(t.board, "rpi_pico2/rp2350a/m33");
+        assert_eq!(t.toolchains, ["arm-zephyr-eabi"]);
+        // The RISC-V core takes its arch from twister, not from the profile.
+        let t = check(tree.path(), "rpi_pico2/rp2350a/hazard3").unwrap();
+        assert_eq!(t.arch, Arch::Riscv);
+        assert_eq!(t.toolchains, ["riscv64-zephyr-elf"]);
+        assert_eq!(t.hal_modules, ["hal_rpi_pico"]);
+    }
+
+    #[test]
+    fn arch_modules_follow_the_releases_west_yml() {
+        let tree = fixtures::zephyr_tree();
+        // Zephyr v4.0 has no cmsis_6.
+        fs::write(
+            tree.path().join("west.yml"),
+            "manifest:\n  projects:\n    - name: cmsis\n    - name: hal_rpi_pico\n",
+        )
+        .unwrap();
+        let t = check(tree.path(), "rpi_pico").unwrap();
+        assert_eq!(t.hal_modules, ["hal_rpi_pico", "cmsis"]);
     }
 }
