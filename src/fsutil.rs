@@ -86,6 +86,63 @@ pub fn dir_size(path: &Path) -> u64 {
     total
 }
 
+/// Identity of a file on disk, the same for all of its hard links.
+pub type FileId = (u64, u64);
+
+/// The files under `path`, by identity (Unix only: elsewhere nothing is hard-linked).
+pub fn file_ids(path: &Path) -> std::collections::HashSet<FileId> {
+    let mut ids = std::collections::HashSet::new();
+    walk_files(path, |_, meta| {
+        if let Some(id) = file_id(meta) {
+            ids.insert(id);
+        }
+    });
+    ids
+}
+
+/// Like [`dir_size`], leaving out files in `shared` (hard links into another store).
+pub fn dir_size_except(path: &Path, shared: &std::collections::HashSet<FileId>) -> u64 {
+    let mut total = 0;
+    walk_files(path, |_, meta| {
+        if !file_id(meta).is_some_and(|id| shared.contains(&id)) {
+            total += meta.len();
+        }
+    });
+    total
+}
+
+#[cfg(unix)]
+fn file_id(meta: &fs::Metadata) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_id(_meta: &fs::Metadata) -> Option<FileId> {
+    None
+}
+
+/// Every regular file under `path` (symlinks are not followed).
+fn walk_files(path: &Path, mut f: impl FnMut(&Path, &fs::Metadata)) {
+    let mut pending = vec![path.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => pending.push(entry.path()),
+                Ok(t) if t.is_file() => {
+                    if let Ok(meta) = entry.metadata() {
+                        f(&entry.path(), &meta);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Create an empty file if it does not exist yet.
 pub fn touch(path: &Path) -> Result<()> {
     if path.is_file() {
