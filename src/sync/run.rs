@@ -247,16 +247,18 @@ fn run_steps(
     steps.begin("Board");
     // Resolve what zem.toml says, not the statically expanded name, so a wrong static guess
     // cannot override the tree.
-    let board_roots = cfg
-        .target
-        .all_board_roots(board_yml::defines_boards(&loaded.root));
-    let root_paths: Vec<PathBuf> = board_roots
-        .iter()
-        .map(|r| r.to_path(&loaded.root))
-        .collect();
-    for root in &root_paths {
-        board_yml::check_board_root(root)?;
-    }
+    let (board_roots, root_paths): (Vec<_>, Vec<PathBuf>) = board_yml::unique_roots(
+        cfg.target
+            .all_board_roots(board_yml::defines_boards(&loaded.root))
+            .into_iter()
+            .map(|r| {
+                let path = r.to_path(&loaded.root);
+                (r, path)
+            }),
+        &ws.zephyr_base,
+    )?
+    .into_iter()
+    .unzip();
     let target = board_yml::resolve(
         &ws.zephyr_base,
         &root_paths,

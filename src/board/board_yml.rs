@@ -108,29 +108,40 @@ pub fn defines_boards(root: &Path) -> bool {
     !files_named(&root.join("boards"), "board.yml").is_empty()
 }
 
-/// A root listed by the user must hold `boards/`, as Zephyr expects of a `BOARD_ROOT`.
-pub fn check_board_root(root: &Path) -> Result<(), BoardError> {
-    if root.join("boards").is_dir() {
-        Ok(())
-    } else {
-        Err(BoardError::NoBoardsDir {
-            root: root.display().to_string(),
-        })
+/// Check and deduplicate the project's board roots. Each must hold `boards/`, as Zephyr
+/// expects of a `BOARD_ROOT`. Roots are compared as resolved directories (`.` and `./.` are
+/// one root, and Zephyr itself is searched anyway), keeping the first spelling of each.
+pub fn unique_roots<T>(
+    roots: impl IntoIterator<Item = (T, PathBuf)>,
+    zephyr_base: &Path,
+) -> Result<Vec<(T, PathBuf)>, BoardError> {
+    let identity = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut seen = vec![identity(zephyr_base)];
+    let mut unique = Vec::new();
+    for (key, root) in roots {
+        if !root.join("boards").is_dir() {
+            return Err(BoardError::NoBoardsDir {
+                root: root.display().to_string(),
+            });
+        }
+        let id = identity(&root);
+        if !seen.contains(&id) {
+            seen.push(id);
+            unique.push((key, root));
+        }
     }
+    Ok(unique)
 }
 
 /// The board named `name` under `<root>/boards` of any root. Zephyr refuses a board that
 /// more than one board.yml defines, so this does too.
 pub fn find_board(roots: &[PathBuf], name: &str) -> Result<Option<BoardEntry>, BoardError> {
-    let needle = format!("name: {name}");
     let mut found = roots
         .iter()
         .flat_map(|root| files_named(&root.join("boards"), "board.yml"))
         .filter_map(|path| fs::read_to_string(&path).ok().map(|text| (path, text)))
-        .filter(|(_, text)| {
-            text.lines()
-                .any(|l| l.trim_start().trim_start_matches("- ") == needle)
-        })
+        // Only a cheap pre-filter: names may be quoted, so the parsed name decides.
+        .filter(|(_, text)| text.contains(name))
         .filter_map(|(path, text)| {
             let file = serde_yaml_ng::from_str::<BoardFile>(&text).ok()?;
             let dir = path.parent()?.to_path_buf();
@@ -195,9 +206,10 @@ fn files_named(dir: &Path, file_name: &str) -> Vec<PathBuf> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            // Like Zephyr's `rglob`, do not follow directory symlinks (they can form cycles).
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
                 stack.push(path);
-            } else if path.file_name().is_some_and(|n| n == file_name) {
+            } else if path.file_name().is_some_and(|n| n == file_name) && path.is_file() {
                 found.push(path);
             }
         }
@@ -740,14 +752,18 @@ mod tests {
         let elsewhere = tempfile::tempdir().unwrap();
         let shared = elsewhere.path().join("shared");
         write(&shared, CUSTOM_BOARD);
-        assert!(check_board_root(&shared).is_ok());
-        let roots = [shared.clone()];
+        let roots: Vec<PathBuf> = unique_roots([((), shared.clone())], tree.path())
+            .unwrap()
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(roots, std::slice::from_ref(&shared));
         assert!(resolve(tree.path(), &roots, "acme_sensor", None, "v4.2.0").is_ok());
 
         // A board directory instead of its root is a mistake Zephyr only warns about.
         let wrong = shared.join("boards/acme");
         assert!(matches!(
-            check_board_root(&wrong),
+            unique_roots([((), wrong)], tree.path()),
             Err(BoardError::NoBoardsDir { .. })
         ));
     }
@@ -768,5 +784,51 @@ mod tests {
             resolve(tree.path(), &roots, "esp32c3_devkitm", None, "v4.2.0"),
             Err(BoardError::DefinedTwice { .. })
         ));
+    }
+
+    #[test]
+    fn reads_quoted_board_names() {
+        let tree = fixtures::zephyr_tree();
+        let project = tempfile::tempdir().unwrap();
+        write(
+            project.path(),
+            &[(
+                "boards/acme/acme_sensor/board.yml",
+                "board:\n  name: \"acme_sensor\"\n  socs:\n  - name: 'esp32c3'\n",
+            )],
+        );
+        let roots = [project.path().to_path_buf()];
+        let t = resolve(tree.path(), &roots, "acme_sensor", None, "v4.2.0").unwrap();
+        assert_eq!(t.soc.as_str(), "esp32c3");
+    }
+
+    #[test]
+    fn deduplicates_roots_by_directory() {
+        let tree = fixtures::zephyr_tree();
+        let project = tempfile::tempdir().unwrap();
+        write(project.path(), CUSTOM_BOARD);
+        let p = project.path();
+        let roots = unique_roots(
+            [
+                (".", p.to_path_buf()),
+                ("./.", p.join(".")),
+                ("zephyr", tree.path().to_path_buf()),
+            ],
+            tree.path(),
+        )
+        .unwrap();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].0, ".");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn survives_symlink_cycles() {
+        let project = tempfile::tempdir().unwrap();
+        write(project.path(), CUSTOM_BOARD);
+        let boards = project.path().join("boards");
+        std::os::unix::fs::symlink(&boards, boards.join("acme/loop")).unwrap();
+        let found = board_in(project.path(), "acme_sensor").unwrap();
+        assert_eq!(found.name, "acme_sensor");
     }
 }
