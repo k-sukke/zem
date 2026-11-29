@@ -7,7 +7,7 @@ use console::style;
 use super::SyncPlan;
 use super::plan::short;
 use crate::board::board_yml;
-use crate::config::{LoadedConfig, ZemConfig, classify_revision};
+use crate::config::{LoadedConfig, RelPath, ZemConfig, classify_revision};
 use crate::env::{EnvBuilder, EnvLocations, zem_env};
 use crate::error::{Result, ZemError};
 use crate::fsutil;
@@ -248,9 +248,12 @@ fn run_steps(
     // Resolve what zem.toml says, not the statically expanded name, so a wrong static guess
     // cannot override the tree.
     let (board_roots, root_paths): (Vec<_>, Vec<PathBuf>) = board_yml::unique_roots(
-        cfg.target
-            .all_board_roots(board_yml::defines_boards(&loaded.root))
+        // The project first when its boards/ defines a board, then [target].board_roots;
+        // unique_roots drops repeats (by directory, so `.` and `./.` are one root).
+        board_yml::defines_boards(&loaded.root)
+            .then(RelPath::default)
             .into_iter()
+            .chain(cfg.target.board_roots.iter().cloned())
             .map(|r| {
                 let path = r.to_path(&loaded.root);
                 (r, path)

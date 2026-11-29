@@ -61,23 +61,6 @@ pub struct Target {
     pub board_roots: Vec<RelPath>,
 }
 
-impl Target {
-    /// The project's board roots: the project directory when `project_defines_boards`, then
-    /// `board_roots`, without duplicates.
-    pub fn all_board_roots(&self, project_defines_boards: bool) -> Vec<RelPath> {
-        let mut roots: Vec<RelPath> = project_defines_boards
-            .then(RelPath::default)
-            .into_iter()
-            .collect();
-        for root in &self.board_roots {
-            if !roots.contains(root) {
-                roots.push(root.clone());
-            }
-        }
-        roots
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Modules {
@@ -304,16 +287,6 @@ impl fmt::Display for RelPath {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn board_roots_start_with_the_project() {
-        let target: Target =
-            toml::from_str("board = \"b\"\nboard_roots = [\"../shared\", \".\", \"../shared/\"]")
-                .unwrap();
-        let as_str = |roots: Vec<RelPath>| roots.iter().map(|r| r.to_string()).collect::<Vec<_>>();
-        assert_eq!(as_str(target.all_board_roots(true)), [".", "../shared"]);
-        assert_eq!(as_str(target.all_board_roots(false)), ["../shared", "."]);
-    }
 
     #[test]
     fn rel_path_normalizes_separators() {
