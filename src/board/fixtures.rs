@@ -76,7 +76,20 @@ const FILES: &[(&str, &str)] = &[
     ),
     (
         "soc/raspberrypi/rpi_pico/soc.yml",
-        "family:\n- name: rpi_pico\n  series:\n  - name: rp2040\n    socs:\n    - name: rp2040\n  - name: rp2350\n    socs:\n    - name: rp2350a\n      cpuclusters:\n      - name: m33\n",
+        "family:\n- name: rpi_pico\n  series:\n  - name: rp2040\n    socs:\n    - name: rp2040\n  - name: rp2350\n    socs:\n    - name: rp2350a\n      cpuclusters:\n      - name: hazard3\n      - name: m33\n    - name: rp2350b\n      cpuclusters:\n      - name: hazard3\n      - name: m33\n",
+    ),
+    // RP2350 as in v4.3.0: an Arm and a RISC-V cluster.
+    (
+        "boards/raspberrypi/rpi_pico2/board.yml",
+        "board:\n  name: rpi_pico2\n  vendor: raspberrypi\n  socs:\n  - name: rp2350a\n",
+    ),
+    (
+        "boards/raspberrypi/rpi_pico2/rpi_pico2_rp2350a_m33.yaml",
+        "identifier: rpi_pico2/rp2350a/m33\nname: Raspberry Pi Pico 2\ntype: mcu\narch: arm\n",
+    ),
+    (
+        "boards/raspberrypi/rpi_pico2/rpi_pico2_rp2350a_hazard3.yaml",
+        "identifier: rpi_pico2/rp2350a/hazard3\nname: Raspberry Pi Pico 2 (Hazard3)\ntype: mcu\narch: riscv\n",
     ),
     // Host build (posix): `boards:` list form; soc.yml lists SoCs directly under the family.
     (

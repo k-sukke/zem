@@ -875,6 +875,19 @@ mod tests {
     }
 
     #[test]
+    fn rp2350_defaults_to_the_arm_core() {
+        let tree = fixtures::zephyr_tree();
+        let t = check(tree.path(), "rpi_pico2").unwrap();
+        assert_eq!(t.board, "rpi_pico2/rp2350a/m33");
+        assert_eq!(t.toolchains, ["arm-zephyr-eabi"]);
+        // The RISC-V core takes its arch from twister, not from the profile.
+        let t = check(tree.path(), "rpi_pico2/rp2350a/hazard3").unwrap();
+        assert_eq!(t.arch, Arch::Riscv);
+        assert_eq!(t.toolchains, ["riscv64-zephyr-elf"]);
+        assert_eq!(t.hal_modules, ["hal_rpi_pico"]);
+    }
+
+    #[test]
     fn arch_modules_follow_the_releases_west_yml() {
         let tree = fixtures::zephyr_tree();
         // Zephyr v4.0 has no cmsis_6.

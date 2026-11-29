@@ -214,7 +214,7 @@ CodeRabbit がレビューしないため、#8 から順にセルフレビュー
 | ベンダーを `soc/<dir>` で判定（#13） | `soc/raspberrypi/` の SoC はすべて Raspberry Pi。プロファイルに SoC を全部並べなくてよい |
 | アーキテクチャを twister から取得（#13） | `arch: arm` から `arm-zephyr-eabi`。ツールチェーンの指定は不要 |
 | SDK のツールチェーン導入（S4a） | `arm-zephyr-eabi` を minimal SDK に追加で導入 |
-| CPU クラスタの補完（#12） | RP2350 の `m33` は 1 つだけなので、`rpi_pico2` → `rpi_pico2/rp2350a/m33` |
+| CPU クラスタの補完（#12） | v4.2 の RP2350 はクラスタが `m33` だけだが、v4.3 で `hazard3`（RISC-V）が加わる。プロファイルの既定を `m33` にして、`rpi_pico2` → `rpi_pico2/rp2350a/m33`。`.../hazard3` は twister から RISC-V になる（中立レビューで指摘） |
 | ツリーからのボード解決（#11） | zem の一覧にない `adafruit_kb2040` もビルドできた |
 | 2 段 sync と追加のみの `west update`（#11） | `hal_rpi_pico`、続いて CMSIS を共有ワークスペースに追加 |
 | 環境変数・PATH の除外、USB 名（#9） | `PICO_*`、`~/.pico-sdk`、RP2040 BOOTSEL / Debug Probe の USB ID をデータとして追加 |

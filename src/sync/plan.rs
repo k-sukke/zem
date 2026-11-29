@@ -153,6 +153,16 @@ impl SyncPlan {
             (
                 "modules",
                 match &self.target {
+                    Some(t) if !t.arch.modules().is_empty() => modules
+                        .iter()
+                        .copied()
+                        .chain([format!(
+                            "{} modules the Zephyr release has (added during sync)",
+                            t.arch
+                        )
+                        .as_str()])
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     Some(_) => modules.join(", "),
                     None => modules
                         .iter()

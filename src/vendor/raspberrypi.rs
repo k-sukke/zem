@@ -10,8 +10,8 @@ pub const PROFILE: VendorProfile = VendorProfile {
     boards: BOARDS,
     hal_modules: &["hal_rpi_pico"],
     blob_modules: &[],
-    // The Pico SDK and its VS Code extension (`~/.pico-sdk`) configure builds through
-    // `PICO_*` variables, which would leak into Zephyr's CMake.
+    // The Pico SDK and its VS Code extension (`~/.pico-sdk`) configure their own builds through
+    // `PICO_*` variables. Zephyr does not read them; removing them is a precaution.
     env_prefixes: &["PICO_"],
     env_vars: &[],
     notable_env_vars: &["PICO_SDK_PATH", "PICO_TOOLCHAIN_PATH"],
@@ -20,18 +20,19 @@ pub const PROFILE: VendorProfile = VendorProfile {
         PathMarker::Prefix("pico-sdk"),
     ],
     usb_ids: &[
-        UsbId::exact(0x2e8a, 0x0003, "RP2040 BOOTSEL (UF2)"),
-        UsbId::exact(0x2e8a, 0x000f, "RP2350 BOOTSEL (UF2)"),
+        // Only serial ports are named, so BOOTSEL mode (mass storage, no serial) is not listed.
         UsbId::exact(0x2e8a, 0x000c, "Raspberry Pi Debug Probe"),
         UsbId::any(0x2e8a, "Raspberry Pi USB"),
     ],
 };
 
-/// The Cortex-M toolchain and the single `m33` cluster come from the tree; nothing to add.
+/// RP2350 has an Arm (`m33`) and, from Zephyr v4.3, a RISC-V (`hazard3`) cluster; a bare
+/// board name targets the Arm core. The arch here is only the static guess: the tree's
+/// twister metadata decides (a `.../hazard3` target builds for RISC-V).
 const SOCS: &[SocInfo] = &[
     soc("rp2040", Arch::Arm, None, None),
-    soc("rp2350a", Arch::Arm, None, None),
-    soc("rp2350b", Arch::Arm, None, None),
+    soc("rp2350a", Arch::Arm, None, Some("m33")),
+    soc("rp2350b", Arch::Arm, None, Some("m33")),
 ];
 
 /// Must be re-checked against `boards/` of each supported Zephyr release.
