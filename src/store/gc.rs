@@ -671,9 +671,11 @@ mod tests {
         assert!(!checkouts.join(&orphan).exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn hard_links_into_checkouts_count_once() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
         let f = fixture();
         project(&f, "a", "riscv64-zephyr-elf");
         let checkout = f

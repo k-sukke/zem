@@ -123,7 +123,7 @@ pub fn link_tree(src: &Path, dst: &Path) -> Result<usize> {
                 pending.push(rel);
             } else if kind.is_symlink() {
                 let target = fs::read_link(&s).map_err(ZemError::io(&s))?;
-                symlink(&target, &d).map_err(ZemError::io(&d))?;
+                crate::platform::symlink_file(&target, &d).map_err(ZemError::io(&d))?;
             } else if per_workspace(&rel) {
                 fs::copy(&s, &d).map_err(ZemError::io(&d))?;
             } else {
@@ -133,16 +133,6 @@ pub fn link_tree(src: &Path, dst: &Path) -> Result<usize> {
         }
     }
     Ok(linked)
-}
-
-#[cfg(unix)]
-fn symlink(target: &Path, at: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(target, at)
-}
-
-#[cfg(not(unix))]
-fn symlink(target: &Path, at: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_file(target, at)
 }
 
 /// Whether `dir` is a checkout of `commit` with no changes to its tracked files, so it can be
@@ -226,7 +216,6 @@ fn share_project(
 /// Share the projects of a freshly fetched workspace through the store. Run before the
 /// workspace's marker is written, so an interrupted share is redone by the next sync.
 /// Project paths do not change: each stays a real directory in the workspace.
-#[cfg(unix)]
 pub fn share(
     home: &ZemHome,
     env: &EnvBuilder,
@@ -235,6 +224,9 @@ pub fn share(
     frozen: &str,
     state: WorkspaceState,
 ) -> Result<WorkspaceState> {
+    if !crate::platform::shares_checkouts() {
+        return Ok(state);
+    }
     // Leftovers of an earlier, interrupted share of this workspace.
     for entry in fs::read_dir(workspace).into_iter().flatten().flatten() {
         if entry
@@ -267,19 +259,6 @@ pub fn share(
         keys.insert(key);
         fsutil::write_json(&workspace.join(CHECKOUTS_FILE), &keys)?;
     }
-    Ok(state)
-}
-
-/// Not checked on Windows yet (git and hard links on NTFS): projects keep their own checkout.
-#[cfg(not(unix))]
-pub fn share(
-    _home: &ZemHome,
-    _env: &EnvBuilder,
-    _runner: &Runner,
-    _workspace: &Path,
-    _frozen: &str,
-    state: WorkspaceState,
-) -> Result<WorkspaceState> {
     Ok(state)
 }
 
@@ -333,10 +312,8 @@ mod tests {
         assert!(!lock_name(&a).contains('/'));
     }
 
-    #[cfg(unix)]
-    fn inode(path: &Path) -> u64 {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(path).unwrap().ino()
+    fn inode(path: &Path) -> Option<(u64, u64)> {
+        crate::platform::file_identity(path)
     }
 
     /// The one checkout the store holds in these tests.
@@ -373,7 +350,6 @@ mod tests {
     }
 
     /// A git repository with one commit, and that commit.
-    #[cfg(unix)]
     fn repo(dir: &Path) -> String {
         std::fs::create_dir_all(dir).unwrap();
         git(dir, &["init", "-q"]);
@@ -389,7 +365,6 @@ mod tests {
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
-    #[cfg(unix)]
     fn git(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git")
             .arg("-C")
@@ -406,7 +381,6 @@ mod tests {
     }
 
     /// A workspace with a fresh clone of `url` at `modules/lib`, shared.
-    #[cfg(unix)]
     fn share_clone(home: &ZemHome, ws: &str, url: &str, commit: &str) -> PathBuf {
         let workspace = home.workspaces_dir().join(ws);
         std::fs::create_dir_all(workspace.join("modules")).unwrap();
@@ -431,9 +405,11 @@ mod tests {
         at
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_shared_copy_changed_in_place_is_not_copied_again() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let home = ZemHome::new(tmp.path().join("zh"));
         let remote = tmp.path().join("remote");
@@ -453,9 +429,11 @@ mod tests {
         assert_ne!(inode(&a.join("f")), inode(&b.join("f")));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_failed_link_keeps_the_workspace_checkout() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let home = ZemHome::new(tmp.path().join("zh"));
         let remote = tmp.path().join("remote");
@@ -469,9 +447,11 @@ mod tests {
         assert!(linked(&home.workspaces_dir().join("ws-a")).is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn shares_a_commit_once_and_links_both_workspaces() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let home = ZemHome::new(tmp.path().join("zh"));
         let remote = tmp.path().join("remote");

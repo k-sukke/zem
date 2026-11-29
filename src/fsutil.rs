@@ -111,15 +111,8 @@ pub fn dir_size_except(path: &Path, shared: &std::collections::HashSet<FileId>) 
     total
 }
 
-#[cfg(unix)]
 fn file_id(meta: &fs::Metadata) -> Option<FileId> {
-    use std::os::unix::fs::MetadataExt;
-    Some((meta.dev(), meta.ino()))
-}
-
-#[cfg(not(unix))]
-fn file_id(_meta: &fs::Metadata) -> Option<FileId> {
-    None
+    crate::platform::metadata_identity(meta)
 }
 
 /// Every regular file under `path` (symlinks are not followed).
