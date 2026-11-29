@@ -232,7 +232,8 @@ your repository and pass it with `cmake_args = ["-DZEPHYR_EXTRA_MODULES=/path/to
 ### Your own west.yml
 
 Everything west.yml can express works: private repositories, forks of a HAL, projects at branches, and importing a
-company manifest (a T3 setup) — git authenticates as it does for you (SSH agent, credential helpers).
+company manifest (a T3 setup). git authenticates as it does for you (SSH agent, credential helpers, `~/.gitconfig`);
+with `[env].isolation = "strict"`, pass variables such as `GIT_SSH_COMMAND` through `[env].passthrough`.
 
 ```yaml
 manifest:
@@ -264,8 +265,9 @@ manifest:
 ```
 
 zem copies west.yml into `~/.zem/workspaces/ws-<hash>/`, named after the manifest's content with every revision
-pinned, so the same manifest is fetched once however many projects use it. Branches are pinned to their current
-commit in `zem.lock` and only move with `zem sync --update`. `west.yml` must sit at the project root, list a project
+pinned, so the same manifest is fetched once however many projects use it. Branches (in west.yml or in a manifest
+it imports) are pinned to their current commit in `zem.lock` and only move with `zem sync --update`. A revision must
+be a branch, a tag or a full 40-character SHA. `west.yml` must sit at the project root, list a project
 named `zephyr` (or import one), and not use `self: import:` (manifest files inside the project's own repository);
 `self: west-commands:` is ignored.
 

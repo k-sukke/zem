@@ -306,3 +306,11 @@ zem を通さない素の `west` は、zem の workspace を知らないので�
   既存の workspace の中身は決して書き換えない。この経路では workspace を 2 つ作ることがあるが、import 先がブランチを指し、かつロックが古い場合に限られる。
 - `zem sync --update` は、鍵が変わらなければ（すべて SHA の west.yml）、既存の workspace に `west update` をかけ直す（チェックアウトの修復）。manifest は変えない。
 - sync のステップは 8 つになった（「Resolve west.yml」を追加）。
+- **レビューを受けて直した点**（中立な子セッションのレビュー）:
+  - ロックで import 先を上書きした場合、元の workspace（凍結した manifest を読むために要る）も `state.json` と `projects.json` に `base_workspace` として記録し、`zem cache gc` が消さないようにした。
+  - `zem sync --update` が import 先のブランチを動かさなかった。workspace に固定済み manifest（`manifest/pinned.yml`）も残し、`--update` では `west manifest --resolve` でそこからブランチのプロジェクトを洗い出して ls-remote し、動いていれば上書きと同じ仕組みで派生した workspace を作るようにした。
+  - 同じ名前のブランチとタグがあるとき、git と同じくタグを優先するようにした。`refs/tags/...` と書かれたリビジョンも、指すコミットに解決する。
+  - `zem.lock` の west.yml の sha256 は、改行を LF にそろえ BOM を除いてから計算する（Windows の `core.autocrlf` で一致しなくなるのを防ぐ）。
+  - west.yml 自身の `group-filter` で無効になるプロジェクトは、リビジョンを解決しない。短縮した SHA は「40 桁で書く」と案内する。
+  - `--locked` の不一致は、項目ごとに名前を出す（SDK のツールチェーンは SDK を入れる前に確かめる）。
+  - `url-base` のない remote、west.yml があるときの `--zephyr-version`（無視する旨を警告）、ブランチを指す init 用のボード情報（毎回取り直す）。

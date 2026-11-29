@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use super::{StagedDir, lock};
+use crate::config::{RevisionKind, classify_revision};
 use crate::env::EnvBuilder;
 use crate::error::{Result, ZemError};
 use crate::home::ZemHome;
@@ -49,7 +50,9 @@ pub fn ensure(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let _lock = lock(home, &format!("zephyr-index-{name}"))?;
-    if dest.join(COMPLETE).is_file() {
+    // A branch moves, so its index is fetched again; tags and commits are reused.
+    let fixed = !matches!(classify_revision(revision), RevisionKind::Branch);
+    if fixed && dest.join(COMPLETE).is_file() {
         return Ok(dest);
     }
     let staged = StagedDir::new_in(&home.zephyr_index_dir())?;

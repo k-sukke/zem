@@ -14,11 +14,14 @@ use super::{MARKER_SCHEMA, read_marker, write_marker};
 use crate::env::EnvBuilder;
 use crate::error::{Result, ZemError};
 use crate::fsutil;
-use crate::manifest::{MANIFEST_DIR, ZEPHYR_PROJECT};
+use crate::manifest::{FrozenProject, MANIFEST_DIR, ZEPHYR_PROJECT, frozen_projects, is_sha};
 use crate::platform;
 use crate::process::Runner;
 
 const WEST_YML: &str = "west.yml";
+/// The pinned manifest a workspace was created from, kept next to the frozen one so the
+/// branches its imports name can be resolved again (`zem sync --update`).
+const PINNED_YML: &str = "pinned.yml";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceMarker {
@@ -100,6 +103,12 @@ impl WorkspaceStore<'_> {
                 Source::Frozen(text) => (text, false),
             };
             fsutil::atomic_write(&self.manifest_path(), text.as_bytes())?;
+            if freeze {
+                fsutil::atomic_write(
+                    &self.dir.join(MANIFEST_DIR).join(PINNED_YML),
+                    text.as_bytes(),
+                )?;
+            }
             if !self.dir.join(".west").join("config").is_file() {
                 let mut cmd = self.west();
                 cmd.args(["init", "-l"]).arg(self.dir.join(MANIFEST_DIR));
@@ -126,6 +135,32 @@ impl WorkspaceStore<'_> {
             },
         )?;
         Ok(state)
+    }
+
+    /// Projects that the manifests imported by the pinned manifest name at a branch or tag,
+    /// with that revision (not the commit the workspace froze). Empty for a workspace that
+    /// was created from a frozen manifest. Callers must hold the workspace lock.
+    pub fn imported_moving(&self) -> Result<Vec<FrozenProject>> {
+        let pinned = self.dir.join(MANIFEST_DIR).join(PINNED_YML);
+        if !pinned.is_file() {
+            return Ok(Vec::new());
+        }
+        // A config of its own selects the pinned manifest without touching .west/config.
+        let config = self.dir.join(".zem-pinned-config");
+        fsutil::atomic_write(
+            &config,
+            format!("[manifest]\npath = {MANIFEST_DIR}\nfile = {PINNED_YML}\n").as_bytes(),
+        )?;
+        let mut env = self.env.clone();
+        env.set("WEST_CONFIG_LOCAL", &config);
+        let mut cmd = env.command(self.west);
+        cmd.current_dir(self.dir)
+            .args(["manifest", "--resolve", "--active-only"]);
+        let out = self.runner.output(&mut cmd)?;
+        Ok(frozen_projects(&out)?
+            .into_iter()
+            .filter(|p| !is_sha(&p.revision))
+            .collect())
     }
 
     /// Fetch only the commits the manifest names, shallowly. Servers that refuse to serve a
@@ -212,8 +247,8 @@ impl WorkspaceStore<'_> {
     }
 }
 
-/// What `git ls-remote <url> refs/heads/<rev> refs/tags/<rev> refs/tags/<rev>^{}` says
-/// `rev` is: the commit of a branch, or the commit an (annotated) tag points to.
+/// What `git ls-remote` says `rev` is, in git's order for a short name (a tag before a
+/// branch of the same name), always the commit an annotated tag points to.
 pub fn parse_ls_remote(out: &str, rev: &str) -> Option<String> {
     let refs: BTreeMap<&str, &str> = out
         .lines()
@@ -224,10 +259,11 @@ pub fn parse_ls_remote(out: &str, rev: &str) -> Option<String> {
         })
         .collect();
     [
-        format!("refs/heads/{rev}"),
+        format!("{rev}^{{}}"),
+        rev.to_string(),
         format!("refs/tags/{rev}^{{}}"),
         format!("refs/tags/{rev}"),
-        rev.to_string(),
+        format!("refs/heads/{rev}"),
     ]
     .iter()
     .find_map(|name| refs.get(name.as_str()))
@@ -248,7 +284,7 @@ pub fn resolve_revision(
         .arg(format!("refs/tags/{rev}"))
         .arg(format!("refs/tags/{rev}^{{}}"));
     if rev.starts_with("refs/") {
-        cmd.arg(rev);
+        cmd.arg(rev).arg(format!("{rev}^{{}}"));
     }
     let unresolved = || ZemError::ResolveRevision {
         project: project.to_string(),
@@ -262,7 +298,18 @@ pub fn resolve_revision(
         ),
         other => other,
     })?;
-    parse_ls_remote(&out, rev).ok_or_else(unresolved)
+    parse_ls_remote(&out, rev).ok_or_else(|| {
+        // west accepts abbreviated SHAs, which a remote cannot be asked for.
+        if rev.len() >= 7 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+            ZemError::ManifestInvalid {
+                path: PathBuf::from("west.yml"),
+                message: format!("project `{project}` has the abbreviated commit `{rev}`"),
+                help: "write the full 40-character SHA".to_string(),
+            }
+        } else {
+            unresolved()
+        }
+    })
 }
 
 pub fn parse_west_list(out: &str) -> BTreeMap<String, PathBuf> {
@@ -296,9 +343,14 @@ mod tests {
         assert_eq!(parse_ls_remote(&tag, "v4.2.0").as_deref(), Some(B));
         let light = format!("{A}\trefs/tags/v1\n");
         assert_eq!(parse_ls_remote(&light, "v1").as_deref(), Some(A));
-        // A branch wins over a tag of the same name, as in git.
+        // A tag wins over a branch of the same name, as in git.
         let both = format!("{B}\trefs/tags/x\n{A}\trefs/heads/x\n");
-        assert_eq!(parse_ls_remote(&both, "x").as_deref(), Some(A));
+        assert_eq!(parse_ls_remote(&both, "x").as_deref(), Some(B));
+        // A full tag ref is peeled too.
+        assert_eq!(
+            parse_ls_remote(&tag, "refs/tags/v4.2.0").as_deref(),
+            Some(B)
+        );
         assert_eq!(parse_ls_remote("", "main"), None);
         let pull = format!("{A}\trefs/pull/1/head\n");
         assert_eq!(

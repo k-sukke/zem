@@ -17,6 +17,8 @@ pub struct TopProject {
     pub name: String,
     pub url: String,
     pub revision: String,
+    /// False when the manifest's `group-filter` disables every group of the project.
+    pub active: bool,
 }
 
 /// The project's west.yml, read as YAML so keys zem does not know (groups, userdata,
@@ -79,19 +81,33 @@ impl ProjectManifest {
         own.insert("path".into(), MANIFEST_DIR.into());
         manifest.insert("self".into(), Value::Mapping(own));
 
-        let remotes: BTreeMap<String, String> = manifest
+        let mut remotes = BTreeMap::new();
+        for remote in manifest
             .get("remotes")
             .and_then(Value::as_sequence)
             .into_iter()
             .flatten()
-            .filter_map(|r| {
-                Some((
-                    scalar(r.get("name")?)?,
-                    scalar(r.get("url-base")?)?
-                        .trim_end_matches('/')
-                        .to_string(),
-                ))
-            })
+        {
+            let name = remote.get("name").and_then(scalar).ok_or_else(|| {
+                invalid("a remote has no name".into(), "every remote needs `name:`")
+            })?;
+            let base = remote.get("url-base").and_then(scalar).ok_or_else(|| {
+                invalid(
+                    format!("remote `{name}` has no url-base"),
+                    "every remote needs `url-base:`",
+                )
+            })?;
+            remotes.insert(name, base.trim_end_matches('/').to_string());
+        }
+        // Groups the manifest itself disables; west never fetches a project all of whose
+        // groups are disabled, so zem does not resolve its revision either.
+        let disabled: Vec<String> = manifest
+            .get("group-filter")
+            .and_then(Value::as_sequence)
+            .into_iter()
+            .flatten()
+            .filter_map(scalar)
+            .filter_map(|g| g.strip_prefix('-').map(str::to_string))
             .collect();
         let defaults = manifest.get("defaults");
         let default_remote = defaults.and_then(|d| d.get("remote")).and_then(scalar);
@@ -144,11 +160,20 @@ impl ProjectManifest {
                 .get("revision")
                 .and_then(scalar)
                 .unwrap_or_else(|| default_revision.clone());
+            let groups: Vec<String> = entry
+                .get("groups")
+                .and_then(Value::as_sequence)
+                .into_iter()
+                .flatten()
+                .filter_map(scalar)
+                .collect();
+            let active = groups.is_empty() || groups.iter().any(|g| !disabled.contains(g));
             projects.push(TopProject {
                 index,
                 name,
                 url,
                 revision,
+                active,
             });
         }
         // Projects of an imported manifest (T3) can provide zephyr too, but zem needs to know
@@ -195,9 +220,11 @@ impl ProjectManifest {
         }
     }
 
-    /// Projects whose revision is not a commit yet.
+    /// Active projects whose revision is not a commit yet.
     pub fn unpinned(&self) -> impl Iterator<Item = &TopProject> {
-        self.projects.iter().filter(|p| !is_sha(&p.revision))
+        self.projects
+            .iter()
+            .filter(|p| p.active && !is_sha(&p.revision))
     }
 
     /// The manifest as west reads it in the shared workspace.
@@ -343,6 +370,11 @@ manifest:
         );
         let unpinned: Vec<_> = m.unpinned().map(|p| p.name.as_str()).collect();
         assert_eq!(unpinned, ["zephyr", "acme-drivers"]);
+        // A project in groups the manifest disables is never fetched, so never resolved.
+        let filtered = T2.replace("  defaults:", "  group-filter: [-optional]\n  defaults:");
+        let m = parse(&filtered).unwrap();
+        let unpinned: Vec<_> = m.unpinned().map(|p| p.name.as_str()).collect();
+        assert_eq!(unpinned, ["zephyr"]);
         assert_eq!(m.warnings.len(), 1, "{:?}", m.warnings);
     }
 
@@ -396,6 +428,8 @@ manifest:
         assert!(err.to_string().contains("self: import"), "{err}");
         let no_zephyr = "manifest:\n  projects:\n    - name: lib\n      url: https://x\n";
         assert!(parse(no_zephyr).unwrap_err().to_string().contains("zephyr"));
+        let no_base = "manifest:\n  remotes:\n    - name: up\n  projects:\n    - name: zephyr\n      remote: up\n";
+        assert!(parse(no_base).unwrap_err().to_string().contains("url-base"));
         let unknown_remote = "manifest:\n  projects:\n    - name: zephyr\n      remote: nope\n";
         assert!(
             parse(unknown_remote)

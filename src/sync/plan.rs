@@ -40,8 +40,18 @@ pub fn plan(loaded: &LoadedConfig, home: &ZemHome) -> Result<SyncPlan> {
     let pins = Pins::new(lock.as_ref(), cfg, &loaded.manifest_sha256, false)?;
     let mut pinned = manifest.clone();
     let offline = pin_from_lock(&mut pinned, &pins);
-    let workspace_dir = offline
-        .then(|| home.workspace_dir(&WorkspaceKey::new(&pinned.canonical(), &BTreeMap::new())));
+    let workspace_dir = offline.then(|| {
+        let base = home.workspace_dir(&WorkspaceKey::new(&pinned.canonical(), &BTreeMap::new()));
+        // When zem.lock pins imported projects elsewhere, the last sync derived a workspace
+        // from this one; that is the one the next sync reuses.
+        project
+            .read_state()
+            .ok()
+            .flatten()
+            .filter(|s| s.base_workspace.as_ref().is_some_and(|b| b.path == base))
+            .map(|s| s.workspace.path)
+            .unwrap_or(base)
+    });
     let sdk_dir = match &cfg.sdk.version {
         SdkVersion::Exact(v) => Some(home.sdk_install_dir(v)),
         SdkVersion::Auto => None,

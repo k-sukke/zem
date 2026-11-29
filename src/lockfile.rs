@@ -130,6 +130,7 @@ pub struct Pins {
     /// Locked projects (name → (url, commit)), when west.yml is the one the lock was made from.
     pub projects: BTreeMap<String, (String, String)>,
     pub sdk: Option<String>,
+    pub toolchains: Option<Vec<String>>,
     pub packages: Option<Vec<String>>,
 }
 
@@ -167,7 +168,10 @@ impl Pins {
         }
         match &cfg.sdk.version {
             SdkVersion::Exact(v) if *v != lock.sdk.version => stale("[sdk].version changed")?,
-            _ => pins.sdk = Some(lock.sdk.version.clone()),
+            _ => {
+                pins.sdk = Some(lock.sdk.version.clone());
+                pins.toolchains = Some(lock.sdk.toolchains.clone());
+            }
         }
         if lock.python.version == cfg.python.version.trim() {
             pins.packages = Some(lock.python.packages.clone());

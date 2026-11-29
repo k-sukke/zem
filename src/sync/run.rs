@@ -186,6 +186,20 @@ fn missing_board_modules(target: &ResolvedTarget, ws: &WorkspaceState) -> Vec<St
         .collect()
 }
 
+fn workspace_store<'a>(
+    dir: &'a Path,
+    west: &'a Path,
+    env: &'a EnvBuilder,
+    runner: &'a Runner,
+) -> WorkspaceStore<'a> {
+    WorkspaceStore {
+        dir,
+        west,
+        env,
+        runner,
+    }
+}
+
 fn run_steps(
     loaded: &LoadedConfig,
     home: &ZemHome,
@@ -278,31 +292,39 @@ fn run_steps(
 
     steps.begin("West workspace");
     let west = venv::west_bin(&plan.west_dir);
-    let mut ws_key = WorkspaceKey::new(&manifest.canonical(), &BTreeMap::new());
+    let store = |dir| workspace_store(dir, &west, &west_env, &runner);
+    let base_key = WorkspaceKey::new(&manifest.canonical(), &BTreeMap::new());
     let mut ws_locks: Vec<FileLock> = vec![stores::lock(
         home,
-        &format!("workspace-{}", ws_key.dir_name()),
+        &format!("workspace-{}", base_key.dir_name()),
     )?];
-    let mut ws_dir = home.workspace_dir(&ws_key);
-    let mut ws = WorkspaceStore {
-        dir: &ws_dir,
-        west: &west,
-        env: &west_env,
-        runner: &runner,
-    }
-    .ensure(Source::Pinned(&manifest.to_yaml()), opts.update)?;
+    let base_dir = home.workspace_dir(&base_key);
+    let mut ws = store(&base_dir).ensure(Source::Pinned(&manifest.to_yaml()), opts.update)?;
     let mut ws_note = if ws.created { "created" } else { "reused" };
-    // Projects an import pulls in at a branch were frozen when the workspace was created;
-    // zem.lock may pin them elsewhere, which needs a workspace of its own.
-    if !pins.projects.is_empty() {
-        let frozen = WorkspaceStore {
-            dir: &ws_dir,
-            west: &west,
-            env: &west_env,
-            runner: &runner,
+    // Projects an import names at a branch were frozen when the workspace was created.
+    // zem.lock may pin them elsewhere, and `--update` moves them to the branches' current
+    // commits; either needs a workspace of its own, derived from the frozen manifest.
+    let wanted: BTreeMap<String, (String, String)> = if opts.update && !ws.created {
+        let mut moved = BTreeMap::new();
+        for project in store(&base_dir).imported_moving()? {
+            let commit = resolve_revision(
+                &west_env,
+                &runner,
+                &project.name,
+                &project.url,
+                &project.revision,
+            )?;
+            moved.insert(project.name, (project.url, commit));
         }
-        .manifest_text()?;
-        let (text, changed) = override_revisions(&frozen, &pins.projects)?;
+        moved
+    } else {
+        pins.projects.clone()
+    };
+    let mut ws_key = base_key.clone();
+    let mut ws_dir = base_dir.clone();
+    let mut base_workspace = None;
+    if !wanted.is_empty() {
+        let (text, changed) = override_revisions(&store(&base_dir).manifest_text()?, &wanted)?;
         if !changed.is_empty() {
             ws_key = WorkspaceKey::new(&manifest.canonical(), &changed);
             ws_locks.push(stores::lock(
@@ -310,18 +332,16 @@ fn run_steps(
                 &format!("workspace-{}", ws_key.dir_name()),
             )?);
             ws_dir = home.workspace_dir(&ws_key);
-            ws = WorkspaceStore {
-                dir: &ws_dir,
-                west: &west,
-                env: &west_env,
-                runner: &runner,
-            }
-            .ensure(Source::Frozen(&text), opts.update)?;
+            ws = store(&ws_dir).ensure(Source::Frozen(&text), opts.update)?;
             ws_note = if ws.created {
-                "created (zem.lock pins imported projects)"
+                "created (imported projects at other commits)"
             } else {
-                "reused (zem.lock pins imported projects)"
+                "reused (imported projects at other commits)"
             };
+            base_workspace = Some(StoreRef {
+                key: base_key.dir_name(),
+                path: base_dir.clone(),
+            });
         }
     }
     let ws_name = ws_key.dir_name();
@@ -414,6 +434,11 @@ fn run_steps(
             toolchains.push(extra.clone());
         }
     }
+    pins.verify(
+        "SDK toolchains",
+        pins.toolchains.as_ref().map(|t| t.join(", ")).as_deref(),
+        &toolchains.join(", "),
+    )?;
     steps.begin(&format!("Zephyr SDK {sdk_version}"));
     let sdk_out = SdkStore {
         home,
@@ -481,6 +506,7 @@ fn run_steps(
             key: ws_name.clone(),
             path: ws_dir.clone(),
         },
+        base_workspace: base_workspace.clone(),
         zephyr_base: ws.zephyr_base.clone(),
         modules: ws
             .projects
@@ -513,12 +539,10 @@ fn run_steps(
             packages,
         },
     };
+    // Every part was verified on the way; this only guards against a part added later.
     if opts.locked && plan.lock.as_ref() != Some(&lock) {
-        let locked = plan.lock.as_ref().map(|l| &l.sdk.toolchains);
-        return Err(ZemError::LockMismatch {
-            what: "SDK toolchains".to_string(),
-            expected: locked.map(|t| t.join(", ")).unwrap_or_default(),
-            actual: lock.sdk.toolchains.join(", "),
+        return Err(ZemError::LockStale {
+            reason: "the resolved environment differs from it".to_string(),
         });
     }
     let lock_note = if opts.locked || plan.lock.as_ref() == Some(&lock) {
@@ -536,6 +560,7 @@ fn run_steps(
         project.root(),
         ProjectEntry {
             workspace: ws_name,
+            base_workspace: base_workspace.map(|b| b.key),
             venv: selected.name.clone(),
             sdk: sdk_version,
             last_sync: synced_at,

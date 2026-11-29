@@ -67,12 +67,19 @@ pub fn load(start: &Path) -> Result<LoadedConfig> {
     Ok(LoadedConfig {
         root,
         content_hash: content_hash(&text, &manifest_text),
-        manifest_sha256: sha256_hex(manifest_text.as_bytes()),
+        manifest_sha256: manifest_sha256(&manifest_text),
         manifest_path,
         manifest_text,
         path,
         config,
     })
+}
+
+/// sha256 of west.yml as zem.lock records it: with LF line endings and no BOM, so a checkout
+/// with `core.autocrlf` matches a lock written elsewhere.
+pub fn manifest_sha256(text: &str) -> String {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    sha256_hex(text.replace("\r\n", "\n").as_bytes())
 }
 
 /// The hash `state.json` records for a project's zem.toml and west.yml.
@@ -149,6 +156,20 @@ mod tests {
         assert_eq!(loaded.root, platform::canonicalize(tmp.path()).unwrap());
         assert_eq!(loaded.content_hash.len(), 64);
         assert_eq!(loaded.manifest_text, WEST_YML);
+    }
+
+    #[test]
+    fn manifest_hash_ignores_line_endings() {
+        let unix = "manifest:\n  projects: []\n";
+        assert_eq!(
+            manifest_sha256(unix),
+            manifest_sha256(&unix.replace('\n', "\r\n"))
+        );
+        assert_eq!(
+            manifest_sha256(unix),
+            manifest_sha256(&format!("\u{feff}{unix}"))
+        );
+        assert_ne!(manifest_sha256(unix), manifest_sha256("manifest:\n"));
     }
 
     #[test]

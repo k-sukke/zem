@@ -86,6 +86,13 @@ pub fn run(ctx: &Context, args: InitArgs) -> Result<ExitCode> {
     // An existing west.yml (an existing west project adopting zem) stays as it is.
     let mut manifest_text = None;
     let mut target = None;
+    if has_manifest && args.zephyr_version.is_some() {
+        eprintln!(
+            "{} --zephyr-version is ignored: {} exists and names Zephyr's revision",
+            style("warning:").yellow().bold(),
+            MANIFEST_FILE_NAME
+        );
+    }
     if !has_manifest {
         let zephyr_version = match args.zephyr_version {
             Some(v) => v,
