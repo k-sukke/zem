@@ -318,17 +318,50 @@ twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module 
 
 As noted above, only `esp32_devkitc` and `xiao_esp32c3` have been tested on real hardware.
 
+### Custom boards
+
+A product board (your own PCB around an ESP32-series SoC or module) can be defined next to the application, as
+Zephyr describes in [Custom board, devicetree and SoC definitions][custom-boards]:
+
+```text
+my-product/
+├── zem.toml            # [target] board = "acme_sensor"
+├── CMakeLists.txt
+├── prj.conf
+├── src/main.c
+└── boards/acme/acme_sensor/
+    ├── board.yml       # name: acme_sensor, socs: [esp32c3]
+    ├── acme_sensor.dts
+    ├── acme_sensor.yaml
+    ├── acme_sensor_defconfig
+    ├── Kconfig.acme_sensor
+    └── board.cmake
+```
+
+When the project's `boards/` defines a board, `zem sync` searches it before Zephyr's own boards and `zem west build`
+passes the project directory to Zephyr as `BOARD_ROOT`. Boards shared by several products can live elsewhere in
+the repository:
+
+```toml
+[target]
+board = "acme_sensor"
+board_roots = ["../shared"]   # each holds boards/<vendor>/<board>/
+```
+
+Copying an existing board (for example `boards/seeed/xiao_esp32c3` in Zephyr) and renaming it is the quickest
+start. The SoC must still be one Zephyr defines; a board name defined in two roots is an error, as in Zephyr.
+For small changes to an existing board (an LED or a bus on other pins), a devicetree overlay
+(`boards/<board>.overlay` or `app.overlay`) is enough and needs no custom board.
+
+[custom-boards]: https://docs.zephyrproject.org/latest/develop/application/index.html#custom-board-definition
+
 ## Known limitations
 
-These are the two main gaps, in the order they are planned to be addressed. Details and the plan are in
-[`docs/multi-mcu-progress.md`](docs/multi-mcu-progress.md) (Japanese).
+Details and the plan are in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progress.md) (Japanese).
 
-1. **Custom boards are not supported yet.** Zephyr lets an application define its own board (for example a
-   product PCB built around an ESP32-S3 module) in `boards/<vendor>/<board>/` next to the application, or in a
-   module's `board_root`, and `west build` finds it there. `zem sync` only looks in the Zephyr tree, so it stops
-   with "board ... does not exist in Zephyr" for such boards. Until this is fixed, a product has to be built as an
-   existing Zephyr board adjusted with devicetree overlays and Kconfig (which `zem west build` passes to Zephyr
-   unchanged), rather than with a board definition of its own.
+1. **Custom boards: boards only.** Boards in the project or in `[target].board_roots` work. Boards in a Zephyr
+   module's `board_root`, custom SoCs (`SOC_ROOT`) and board extensions (`board.yml` with `extend:`) are not read
+   by `zem sync` yet.
 2. **Only Espressif SoCs.** The structure for other vendors is in place (each vendor is one profile in
    [`src/vendor/`](src/vendor/), and SoCs, architecture and toolchain are read from the Zephyr tree), but no other
    vendor has a profile yet. Boards of other vendors stop `zem sync` at the Board step. Supporting them also needs the

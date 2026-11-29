@@ -118,14 +118,36 @@ pub enum BoardError {
         actual: String,
     },
 
-    #[error("board `{board}` does not exist in Zephyr {version}")]
+    #[error("board `{board}` does not exist in Zephyr {version} or the project's board roots")]
     #[diagnostic(
         code(zem::board::not_in_zephyr),
         help(
-            "board names change between Zephyr releases; check boards/ in this release or pick another version"
+            "board names change between Zephyr releases; check boards/ in this release or pick another version. A custom board goes in the project's boards/<vendor>/<board>/board.yml, or in a directory listed in [target].board_roots"
         )
     )]
     NotInZephyr { board: String, version: String },
+
+    #[error("board `{board}` is defined twice: in {first} and in {second}")]
+    #[diagnostic(
+        code(zem::board::defined_twice),
+        help(
+            "Zephyr refuses duplicate board names; rename the custom board or drop one of the board roots"
+        )
+    )]
+    DefinedTwice {
+        board: String,
+        first: String,
+        second: String,
+    },
+
+    #[error("board root {root} has no boards/ directory")]
+    #[diagnostic(
+        code(zem::board::no_boards_dir),
+        help(
+            "[target].board_roots lists directories that hold boards/<vendor>/<board>/, not the board directories themselves"
+        )
+    )]
+    NoBoardsDir { root: String },
 
     #[error("board `{board}` does not have SoC {soc} (available: {available})")]
     #[diagnostic(code(zem::board::soc_not_on_board))]

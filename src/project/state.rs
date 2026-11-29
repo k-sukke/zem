@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ProjectDir;
 use crate::board::{Arch, ResolutionSource};
+use crate::config::RelPath;
 use crate::error::{Result, ZemError};
 use crate::fsutil;
 
@@ -38,6 +39,10 @@ pub struct TargetState {
     pub arch: Arch,
     pub toolchains: Vec<String>,
     pub source: ResolutionSource,
+    /// Board roots outside Zephyr that `west build` gets as `BOARD_ROOT`, relative to the
+    /// project so a moved project keeps working.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub board_roots: Vec<RelPath>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +115,7 @@ mod tests {
                 arch: Arch::Riscv,
                 toolchains: vec!["riscv64-zephyr-elf".into()],
                 source: ResolutionSource::BoardYml,
+                board_roots: Vec::new(),
             },
             workspace: StoreRef {
                 key: "zephyr-v4.2.0-x".into(),
