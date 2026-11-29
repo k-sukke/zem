@@ -1,6 +1,7 @@
 //! The project's own west configuration, used through `WEST_CONFIG_LOCAL` instead of the shared
-//! workspace's `.west/config`, so plain `west build` / `west flash` pick up this project's board,
-//! modules and build directory.
+//! workspace's `.west/config`, so plain `west build` / `west flash` pick up this project's board
+//! and build directory. Every project of the workspace belongs to this project's manifest, so
+//! nothing is filtered out.
 
 use std::path::{Path, PathBuf};
 
@@ -11,7 +12,7 @@ pub const WEST_CONFIG_FILE: &str = "west-config";
 
 pub struct WestConfigInputs<'a> {
     pub board: &'a str,
-    pub modules: Vec<&'a str>,
+    pub zephyr_base: &'a Path,
     pub build_dir: &'a Path,
     pub user_cache_dir: &'a Path,
     /// Passed as `BOARD_ROOT`; Zephyr does not search the application directory on its own.
@@ -20,11 +21,6 @@ pub struct WestConfigInputs<'a> {
 }
 
 pub fn render(c: &WestConfigInputs<'_>) -> String {
-    // Every other project in the shared workspace is inactive, which also keeps it out of
-    // Zephyr's module list.
-    let mut filter = vec!["-.*".to_string(), "+zephyr".to_string()];
-    filter.extend(c.modules.iter().map(|m| format!("+{}", regex_escape(m))));
-
     let mut cmake_args = vec![
         format!(
             "-DUSER_CACHE_DIR={}",
@@ -54,16 +50,15 @@ pub fn render(c: &WestConfigInputs<'_>) -> String {
          [manifest]\n\
          path = {MANIFEST_DIR}\n\
          file = west.yml\n\
-         project-filter = {filter}\n\
          \n\
          [zephyr]\n\
-         base = zephyr\n\
+         base = {base}\n\
          \n\
          [build]\n\
          board = {board}\n\
          dir-fmt = {dir_fmt}\n\
          cmake-args = {cmake_args}\n",
-        filter = ini_escape(&filter.join(",")),
+        base = ini_escape(&c.zephyr_base.to_string_lossy()),
         board = build_value(c.board),
         dir_fmt = build_value(&dir_fmt),
         cmake_args = build_value(&cmake_args.join(" ")),
@@ -79,15 +74,6 @@ fn ini_escape(s: &str) -> String {
 /// receives already-interpolated values and interpolates them again.
 fn build_value(s: &str) -> String {
     ini_escape(&ini_escape(s))
-}
-
-fn regex_escape(s: &str) -> String {
-    s.chars()
-        .flat_map(|c| {
-            let escape = !(c.is_ascii_alphanumeric() || c == '_' || c == '-');
-            escape.then_some('\\').into_iter().chain([c])
-        })
-        .collect()
 }
 
 /// `cmake-args` is split with Python's `shlex.split`.
@@ -111,13 +97,14 @@ mod tests {
         let cmake = ["-DCONF_FILE=prj.conf".to_string(), "-DNAME=a b".to_string()];
         let text = render(&WestConfigInputs {
             board: "esp32s3_devkitc/esp32s3/procpu",
-            modules: vec!["hal_espressif", "mbedtls"],
+            zephyr_base: Path::new("/zh/workspaces/ws-1/zephyr"),
             build_dir: Path::new("/p/100%/{x}/build"),
             user_cache_dir: Path::new("/zh/cache/zephyr"),
             board_roots: &[],
             cmake_args: &cmake,
         });
-        assert!(text.contains("project-filter = -.*,+zephyr,+hal_espressif,+mbedtls\n"));
+        assert!(!text.contains("project-filter"), "{text}");
+        assert!(text.contains("base = /zh/workspaces/ws-1/zephyr\n"));
         assert!(text.contains("board = esp32s3_devkitc/esp32s3/procpu\n"));
         assert!(text.contains("dir-fmt = /p/100%%%%/{{x}}/build\n"));
         assert!(text.contains(
@@ -150,7 +137,7 @@ mod tests {
         let roots = [PathBuf::from("/p/app"), PathBuf::from("/p/shared boards")];
         let text = render(&WestConfigInputs {
             board: "acme_sensor",
-            modules: vec![],
+            zephyr_base: Path::new("/z"),
             build_dir: Path::new("/p/app/build"),
             user_cache_dir: Path::new("/zh/cache"),
             board_roots: &roots,
@@ -167,7 +154,7 @@ mod tests {
         let cmake = ["-DX=50%".to_string()];
         let text = render(&WestConfigInputs {
             board: "b",
-            modules: vec!["hal_espressif"],
+            zephyr_base: Path::new("/z/100%"),
             build_dir: Path::new("/p/100%/build"),
             user_cache_dir: Path::new("/zh/%cache"),
             board_roots: &[],
@@ -179,14 +166,8 @@ mod tests {
             legacy("cmake-args"),
             "'-DUSER_CACHE_DIR=/zh/%cache' -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF '-DX=50%'"
         );
-        for key in ["path", "file", "project-filter", "base"] {
+        for key in ["path", "file", "base"] {
             assert!(interpolate(value(&text, key)).is_some(), "{key}");
         }
-    }
-
-    #[test]
-    fn module_names_are_matched_literally() {
-        assert_eq!(regex_escape("hal_nxp"), "hal_nxp");
-        assert_eq!(regex_escape("a.b+c"), r"a\.b\+c");
     }
 }

@@ -1,38 +1,21 @@
-use super::Feature;
-
 pub struct InitParams<'a> {
-    pub name: &'a str,
     pub board: &'a str,
-    pub zephyr_version: &'a str,
-    pub features: &'a [Feature],
+    /// Modules whose blobs the board needs (`[blobs].accept`).
+    pub blobs: &'a [String],
 }
 
 pub fn render(p: &InitParams<'_>) -> String {
-    let features: Vec<String> = p.features.iter().map(|f| quote(f.as_str())).collect();
+    let blobs: Vec<String> = p.blobs.iter().map(|b| quote(b)).collect();
     format!(
-        r#"# zem project manifest. Run `zem sync` after editing this file.
-schema = 1
-
-[project]
-name = {name}
-
-[zephyr]
-# Zephyr release tag (v4.0 or later) or a full commit SHA.
-version = {version}
+        r#"# zem settings. Sources (Zephyr and modules) are in west.yml.
+# Run `zem sync` after editing either file.
 
 [target]
 board = {board}
 
-[modules]
-# Optional features: mbedtls, lvgl, littlefs, mcuboot, segger.
-# The target's HAL module (e.g. hal_espressif) is added automatically.
-features = [{features}]
-# Additional west project names from Zephyr's west.yml.
-extra = []
-
 [blobs]
-# Set to true to accept the vendor's binary blob licenses non-interactively.
-accept_licenses = false
+# Modules whose binary blob licenses you accept; only their blobs are fetched.
+accept = [{blobs}]
 
 [python]
 version = "3.12"
@@ -40,10 +23,8 @@ version = "3.12"
 [build]
 dir = "build"
 "#,
-        name = quote(p.name),
-        version = quote(p.zephyr_version),
         board = quote(p.board),
-        features = features.join(", "),
+        blobs = blobs.join(", "),
     )
 }
 
@@ -61,13 +42,11 @@ mod tests {
     #[test]
     fn rendered_template_is_valid() {
         let text = render(&InitParams {
-            name: "blinky",
             board: "esp32s3_devkitc/esp32s3/procpu",
-            zephyr_version: "v4.2.0",
-            features: &[Feature::Mbedtls],
+            blobs: &["hal_espressif".to_string()],
         });
         let cfg = parse(Path::new("zem.toml"), &text).unwrap();
-        assert_eq!(cfg.modules.features, [Feature::Mbedtls]);
+        assert_eq!(cfg.blobs.accept, ["hal_espressif"]);
         validate(&cfg).unwrap();
         insta::assert_snapshot!(text);
     }
@@ -75,12 +54,10 @@ mod tests {
     #[test]
     fn quotes_special_characters() {
         let text = render(&InitParams {
-            name: "a\"b",
-            board: "esp32c3_devkitm",
-            zephyr_version: "v4.2.0",
-            features: &[],
+            board: "a\"b",
+            blobs: &[],
         });
         let cfg = parse(Path::new("zem.toml"), &text).unwrap();
-        assert_eq!(cfg.project.name, "a\"b");
+        assert_eq!(cfg.target.board, "a\"b");
     }
 }

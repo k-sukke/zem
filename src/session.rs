@@ -100,7 +100,7 @@ impl Session {
     fn write_west_config(&self) -> Result<()> {
         let text = west_config::render(&WestConfigInputs {
             board: &self.state.target.board,
-            modules: self.state.modules.keys().map(String::as_str).collect(),
+            zephyr_base: &self.state.zephyr_base,
             build_dir: &self.build_dir(),
             user_cache_dir: &self.home.zephyr_cache_dir(),
             board_roots: &self
@@ -148,7 +148,7 @@ pub fn check(state: &ProjectState, loaded: &LoadedConfig, home: &ZemHome) -> Res
         return stale("the project state was written by an incompatible zem version".into());
     }
     if state.config_hash != loaded.content_hash {
-        return stale("zem.toml changed since the last sync".into());
+        return stale("zem.toml or west.yml changed since the last sync".into());
     }
     if state.zem_home != home.root() {
         return stale(format!(

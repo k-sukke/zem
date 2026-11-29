@@ -5,15 +5,16 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use console::style;
 
 use super::SyncPlan;
-use super::plan::short;
-use crate::board::board_yml;
-use crate::config::{LoadedConfig, RelPath, ZemConfig, classify_revision};
+use super::plan::{pin_from_lock, short};
+use crate::board::{ResolvedTarget, board_yml};
+use crate::config::{LoadedConfig, RelPath, ZemConfig};
 use crate::env::{EnvBuilder, EnvLocations, zem_env};
 use crate::error::{Result, ZemError};
 use crate::fsutil;
-use crate::home::ZemHome;
-use crate::lockfile::{self, Lockfile, Pins, PythonLock, SdkLock, ZephyrLock};
-use crate::manifest::project_modules;
+use crate::home::keys::sha256_hex;
+use crate::home::{VenvKey, WorkspaceKey, ZemHome};
+use crate::lockfile::{self, Lockfile, ManifestLock, Pins, ProjectLock, PythonLock, SdkLock};
+use crate::manifest::{ZEPHYR_PROJECT, override_revisions};
 use crate::platform;
 use crate::process::Runner;
 use crate::project::{ProjectState, STATE_SCHEMA, StoreRef, TargetState};
@@ -21,16 +22,15 @@ use crate::store::registry::{self, ProjectEntry};
 use crate::store::sdk::{self, SdkStore};
 use crate::store::uv::{self, UV_VERSION};
 use crate::store::venv::{self, Builder, Outcome};
-use crate::store::workspace::{WorkspaceStore, resolve_branch};
-use crate::store::{self as stores};
+use crate::store::workspace::{Source, WorkspaceState, WorkspaceStore, resolve_revision};
+use crate::store::{self as stores, FileLock};
 use crate::tools;
 
 #[derive(Debug, Clone, Default)]
 pub struct SyncOptions {
     pub verbose: bool,
-    pub accept_blob_licenses: bool,
-    /// Re-run `west update` and blob fetching even if the markers say everything is present,
-    /// and re-resolve everything `zem.lock` pins.
+    /// Resolve west.yml's branches and tags again instead of taking zem.lock's commits, and
+    /// re-run `west update` and blob fetching even if the markers say everything is present.
     pub update: bool,
     /// Fail instead of updating `zem.lock` when the result would differ from it.
     pub locked: bool,
@@ -60,6 +60,14 @@ impl Steps {
             style("✓").green(),
             detail.as_ref(),
             style(format!("({:.1}s)", self.started.elapsed().as_secs_f64())).dim()
+        );
+    }
+
+    fn warn(&self, message: impl AsRef<str>) {
+        eprintln!(
+            "      {} {}",
+            style("warning:").yellow().bold(),
+            message.as_ref()
         );
     }
 
@@ -138,7 +146,7 @@ pub fn run(
     opts: &SyncOptions,
 ) -> Result<ProjectState> {
     let mut steps = Steps {
-        total: 7,
+        total: 8,
         current: 0,
         title: String::new(),
         started: Instant::now(),
@@ -150,6 +158,48 @@ pub fn run(
     result
 }
 
+/// The project's own requirements files, and a digest of their content.
+fn project_requirements(loaded: &LoadedConfig) -> Result<(Vec<PathBuf>, String)> {
+    let mut digest = String::from("zem-project-requirements-v1");
+    let mut paths = Vec::new();
+    for rel in &loaded.config.python.requirements {
+        let path = rel.to_path(&loaded.root);
+        let text = std::fs::read_to_string(&path).map_err(ZemError::io(&path))?;
+        digest.push('\0');
+        digest.push_str(rel.as_str());
+        digest.push('\0');
+        digest.push_str(&text);
+        paths.push(path);
+    }
+    Ok((paths, sha256_hex(digest.as_bytes())))
+}
+
+/// Modules the board usually builds with that Zephyr's west.yml has but the resolved manifest
+/// does not import. zem never adds them: west.yml decides.
+fn missing_board_modules(target: &ResolvedTarget, ws: &WorkspaceState) -> Vec<String> {
+    let available = board_yml::manifest_projects(&ws.zephyr_base);
+    target
+        .hal_modules
+        .iter()
+        .filter(|m| !ws.projects.contains_key(*m) && available.contains(m))
+        .cloned()
+        .collect()
+}
+
+fn workspace_store<'a>(
+    dir: &'a Path,
+    west: &'a Path,
+    env: &'a EnvBuilder,
+    runner: &'a Runner,
+) -> WorkspaceStore<'a> {
+    WorkspaceStore {
+        dir,
+        west,
+        env,
+        runner,
+    }
+}
+
 fn run_steps(
     loaded: &LoadedConfig,
     home: &ZemHome,
@@ -159,11 +209,15 @@ fn run_steps(
 ) -> Result<ProjectState> {
     platform::ensure_supported("zem sync")?;
     let cfg = &loaded.config;
-    let mut plan = plan.clone();
     let pins = if opts.update {
         Pins::default()
     } else {
-        Pins::new(plan.lock.as_ref(), cfg, opts.locked)?
+        Pins::new(
+            plan.lock.as_ref(),
+            cfg,
+            &loaded.manifest_sha256,
+            opts.locked,
+        )?
     };
     let project = plan.project.clone();
     project.ensure_state_dir()?;
@@ -182,19 +236,6 @@ fn run_steps(
     // Until the project venv exists, commands run with the shared west venv on PATH.
     let west_env = sync_env(home, &plan.west_dir, cfg);
     tools::require_in_env(&west_env, &tools::GIT)?;
-
-    if plan.unresolved_branch
-        || (opts.update && !classify_revision(&cfg.zephyr.version).is_immutable())
-    {
-        let revision = cfg.zephyr.version.trim();
-        let commit = resolve_branch(&west_env, &runner, &cfg.zephyr.url, revision)?;
-        eprintln!(
-            "{} `{revision}` is at {}",
-            style("pinning").dim(),
-            short(&commit)
-        );
-        plan.pin_commit(loaded, home, &commit);
-    }
     let constraints = match &pins.packages {
         Some(packages) => {
             let path = project.state_dir().join("constraints.txt");
@@ -203,11 +244,7 @@ fn run_steps(
         }
         None => None,
     };
-
-    let ws_key = plan.workspace_key.dir_name();
-    let _ws_lock = stores::lock(home, &format!("workspace-{ws_key}"))?;
-    // Held until the end of the sync: the venv must not change under the steps that use it.
-    let selected = venv::select_project(home, &plan.venv_name, pins.packages.as_deref())?;
+    let (requirements, requirements_sha256) = project_requirements(loaded)?;
 
     steps.begin("Python environment");
     let uv = uv::ensure(home)?;
@@ -226,32 +263,109 @@ fn run_steps(
         outcome(west_built, "reused", "created")
     ));
 
-    steps.begin(&format!("Zephyr workspace {}", cfg.zephyr.version));
-    let west = venv::west_bin(&plan.west_dir);
-    let workspace = WorkspaceStore {
-        dir: &plan.workspace_dir,
-        key: &plan.workspace_key,
-        west: &west,
-        env: &west_env,
-        runner: &runner,
-    };
-    let mut ws = workspace.ensure(&plan.modules, opts.update)?;
-    steps.done(match (ws.updated, ws.added.is_empty()) {
-        (false, _) => format!("up to date ({ws_key})"),
-        (true, true) => format!("updated {ws_key}"),
-        (true, false) => format!("{ws_key}: added {}", ws.added.join(", ")),
+    // Branches and tags become commits, so a workspace never follows a moving revision.
+    steps.begin("Resolve west.yml");
+    let mut manifest = plan.manifest.clone();
+    let moving = manifest.unpinned().count();
+    pin_from_lock(&mut manifest, &pins);
+    let from_lock = moving - manifest.unpinned().count();
+    let unpinned: Vec<_> = manifest.unpinned().cloned().collect();
+    let mut pinned = Vec::new();
+    for top in &unpinned {
+        let commit = resolve_revision(&west_env, &runner, &top.name, &top.url, &top.revision)?;
+        pinned.push(format!(
+            "{} {} → {}",
+            top.name,
+            top.revision,
+            short(&commit)
+        ));
+        manifest.pin(&top.name, &commit);
+    }
+    if from_lock > 0 {
+        pinned.push(format!("{from_lock} from zem.lock"));
+    }
+    steps.done(if pinned.is_empty() {
+        "every revision is a commit".to_string()
+    } else {
+        format!("pinned {}", pinned.join(", "))
     });
 
-    // Every board is looked up here, in the fetched tree and the project's board roots; its
-    // HAL (and the architecture's modules) are then added to the workspace.
+    steps.begin("West workspace");
+    let west = venv::west_bin(&plan.west_dir);
+    let store = |dir| workspace_store(dir, &west, &west_env, &runner);
+    let base_key = WorkspaceKey::new(&manifest.canonical(), &BTreeMap::new());
+    let mut ws_locks: Vec<FileLock> = vec![stores::lock(
+        home,
+        &format!("workspace-{}", base_key.dir_name()),
+    )?];
+    let base_dir = home.workspace_dir(&base_key);
+    let mut ws = store(&base_dir).ensure(Source::Pinned(&manifest.to_yaml()), opts.update)?;
+    let mut ws_note = if ws.created { "created" } else { "reused" };
+    // Projects an import names at a branch were frozen when the workspace was created.
+    // zem.lock may pin them elsewhere, and `--update` moves them to the branches' current
+    // commits; either needs a workspace of its own, derived from the frozen manifest.
+    let wanted: BTreeMap<String, (String, String)> = if opts.update && !ws.created {
+        let mut moved = BTreeMap::new();
+        for project in store(&base_dir).imported_moving()? {
+            let commit = resolve_revision(
+                &west_env,
+                &runner,
+                &project.name,
+                &project.url,
+                &project.revision,
+            )?;
+            moved.insert(project.name, (project.url, commit));
+        }
+        moved
+    } else {
+        pins.projects.clone()
+    };
+    let mut ws_key = base_key.clone();
+    let mut ws_dir = base_dir.clone();
+    let mut base_workspace = None;
+    if !wanted.is_empty() {
+        let (text, changed) = override_revisions(&store(&base_dir).manifest_text()?, &wanted)?;
+        if !changed.is_empty() {
+            ws_key = WorkspaceKey::new(&manifest.canonical(), &changed);
+            ws_locks.push(stores::lock(
+                home,
+                &format!("workspace-{}", ws_key.dir_name()),
+            )?);
+            ws_dir = home.workspace_dir(&ws_key);
+            ws = store(&ws_dir).ensure(Source::Frozen(&text), opts.update)?;
+            ws_note = if ws.created {
+                "created (imported projects at other commits)"
+            } else {
+                "reused (imported projects at other commits)"
+            };
+            base_workspace = Some(StoreRef {
+                key: base_key.dir_name(),
+                path: base_dir.clone(),
+            });
+        }
+    }
+    let ws_name = ws_key.dir_name();
+    steps.done(format!(
+        "{ws_note} {ws_name}, {} projects",
+        ws.projects.len()
+    ));
+    let projects: Vec<ProjectLock> = ws
+        .projects
+        .iter()
+        .map(|(name, p)| ProjectLock {
+            name: name.clone(),
+            url: p.url.clone(),
+            commit: p.commit.clone(),
+        })
+        .collect();
+    pins.verify_projects(&projects)?;
+
+    // The board is looked up in the fetched tree and the project's boards/.
     steps.begin("Board");
     let (board_roots, root_paths): (Vec<_>, Vec<PathBuf>) = board_yml::unique_roots(
-        // The project first when its boards/ defines a board, then [target].board_roots;
-        // unique_roots drops repeats (by directory, so `.` and `./.` are one root).
         board_yml::defines_boards(&loaded.root)
             .then(RelPath::default)
             .into_iter()
-            .chain(cfg.target.board_roots.iter().cloned())
             .map(|r| {
                 let path = r.to_path(&loaded.root);
                 (r, path)
@@ -260,53 +374,37 @@ fn run_steps(
     )?
     .into_iter()
     .unzip();
-    let target = board_yml::resolve(
-        &ws.zephyr_base,
-        &root_paths,
-        &plan.board,
-        cfg.target.arch,
-        &cfg.zephyr.version,
-    )?;
-    let modules = project_modules(cfg, Some(&target));
+    let zephyr_revision = manifest
+        .projects()
+        .iter()
+        .find(|p| p.name == ZEPHYR_PROJECT)
+        .map(|p| short(&p.revision).to_string())
+        .unwrap_or_else(|| "(imported)".to_string());
+    let target = board_yml::resolve(&ws.zephyr_base, &root_paths, &plan.board, &zephyr_revision)?;
     let mut board_detail = format!("{} ({} / {})", target.board, target.soc, target.arch);
     if !target.board_dir.starts_with(&ws.zephyr_base) {
         let dir = &target.board_dir;
         let shown = dir.strip_prefix(&loaded.root).unwrap_or(dir);
         board_detail.push_str(&format!(", custom board in {}", shown.display()));
     }
-    // Only a module the shared workspace lacks needs another (additive) west update.
-    if modules.iter().any(|m| !ws.projects.contains_key(m)) {
-        ws = workspace.ensure(&modules, false)?;
-        if !ws.added.is_empty() {
-            board_detail.push_str(&format!(", added {}", ws.added.join(", ")));
-        }
-    }
     steps.done(board_detail);
-
-    let commits =
-        workspace.commits(std::iter::once("zephyr").chain(modules.iter().map(String::as_str)))?;
-    let commit_of = |name: &str| {
-        commits
-            .get(name)
-            .cloned()
-            .ok_or_else(|| ZemError::NotSynced {
-                reason: format!("west reported no commit for `{name}`"),
-            })
-    };
-    let zephyr_commit = commit_of("zephyr")?;
-    pins.verify("zephyr commit", pins.commit.as_deref(), &zephyr_commit)?;
-    let mut module_commits = BTreeMap::new();
-    for module in &modules {
-        let sha = commit_of(module)?;
-        pins.verify(
-            &format!("module {module}"),
-            pins.modules.get(module).map(String::as_str),
-            &sha,
-        )?;
-        module_commits.insert(module.clone(), sha);
+    for module in missing_board_modules(&target, &ws) {
+        steps.warn(format!(
+            "board {} usually needs {module}, which west.yml does not include; add it to \
+             `import: name-allowlist:` of the zephyr project in west.yml",
+            target.board
+        ));
     }
 
     steps.begin("Python requirements");
+    let venv_key = VenvKey::new(
+        &ws_key,
+        &cfg.python.version,
+        cfg.python.build_tools,
+        &requirements_sha256,
+    );
+    // Held until the end of the sync: the venv must not change under the steps that use it.
+    let selected = venv::select_project(home, &venv_key.dir_name(), pins.packages.as_deref())?;
     let env = sync_env(home, &selected.dir, cfg);
     let (created, packages) = venv::ensure_project(
         &Builder {
@@ -318,6 +416,7 @@ fn run_steps(
         &cfg.python,
         &selected,
         &ws.zephyr_base,
+        &requirements,
         pins.packages.as_deref().zip(constraints.as_deref()),
         |packages| verify_packages(&pins, packages),
     )?;
@@ -329,53 +428,67 @@ fn run_steps(
 
     let sdk_version = sdk::resolve_version(&cfg.sdk.version, &ws.zephyr_base)?;
     pins.verify("SDK version", pins.sdk.as_deref(), &sdk_version)?;
+    let mut toolchains = target.toolchains.clone();
+    for extra in &cfg.sdk.toolchains {
+        if !toolchains.contains(extra) {
+            toolchains.push(extra.clone());
+        }
+    }
+    pins.verify(
+        "SDK toolchains",
+        pins.toolchains.as_ref().map(|t| t.join(", ")).as_deref(),
+        &toolchains.join(", "),
+    )?;
     steps.begin(&format!("Zephyr SDK {sdk_version}"));
     let sdk_out = SdkStore {
         home,
         version: &sdk_version,
     }
-    .ensure(&target.toolchains)?;
+    .ensure(&toolchains)?;
     steps.done(if sdk_out.installed.is_empty() {
-        format!("up to date ({})", target.toolchains.join(", "))
+        format!("up to date ({})", toolchains.join(", "))
     } else {
         format!("installed {}", sdk_out.installed.join(", "))
     });
 
     steps.begin("Binary blobs");
+    for module in &cfg.blobs.accept {
+        if !ws.projects.contains_key(module) {
+            return Err(ZemError::BlobModule {
+                module: module.clone(),
+                reason: "which is not a project of the resolved west.yml".to_string(),
+            });
+        }
+    }
     let mut blob_env = env.clone();
     blob_env.set("ZEPHYR_BASE", &ws.zephyr_base);
     // The project venv's west, not the shared one: `west blobs` needs Zephyr's requirements
     // (requests and friends) that only the project venv has.
     let project_west = venv::west_bin(&selected.dir);
     let fetched = WorkspaceStore {
-        env: &blob_env,
+        dir: &ws_dir,
         west: &project_west,
-        ..workspace
+        env: &blob_env,
+        runner: &runner,
     }
-    .ensure_blobs(
-        target.vendor.blob_modules,
-        cfg.blobs.accept_licenses || opts.accept_blob_licenses,
-        opts.update,
-    )?;
-    steps.done(if fetched.is_empty() {
+    .ensure_blobs(&cfg.blobs.accept, opts.update)?;
+    steps.done(if cfg.blobs.accept.is_empty() {
+        "none accepted".to_string()
+    } else if fetched.is_empty() {
         "up to date".to_string()
     } else {
         format!("fetched {}", fetched.join(", "))
     });
+    for module in target.vendor.blob_modules {
+        if ws.projects.contains_key(*module) && !cfg.blobs.accept.iter().any(|a| a == module) {
+            steps.warn(format!(
+                "{module} has binary blobs that the board may need; review their licenses and \
+                 add \"{module}\" to [blobs].accept to fetch them"
+            ));
+        }
+    }
 
     steps.begin("Project state");
-    let module_paths: BTreeMap<String, _> = modules
-        .iter()
-        .map(|m| {
-            ws.projects
-                .get(m)
-                .map(|p| (m.clone(), p.clone()))
-                .ok_or_else(|| ZemError::ModuleNotInManifest {
-                    module: m.clone(),
-                    revision: cfg.zephyr.version.clone(),
-                })
-        })
-        .collect::<Result<_>>()?;
     let synced_at = now();
     let state = ProjectState {
         schema: STATE_SCHEMA,
@@ -386,15 +499,21 @@ fn run_steps(
             board: target.board.clone(),
             soc: target.soc.to_string(),
             arch: target.arch,
-            toolchains: target.toolchains.clone(),
+            toolchains: toolchains.clone(),
             board_roots: board_roots.clone(),
         },
         workspace: StoreRef {
-            key: ws_key.clone(),
-            path: plan.workspace_dir.clone(),
+            key: ws_name.clone(),
+            path: ws_dir.clone(),
         },
+        base_workspace: base_workspace.clone(),
         zephyr_base: ws.zephyr_base.clone(),
-        modules: module_paths,
+        modules: ws
+            .projects
+            .iter()
+            .filter(|(name, _)| name.as_str() != ZEPHYR_PROJECT)
+            .map(|(name, p)| (name.clone(), p.path.clone()))
+            .collect(),
         venv: StoreRef {
             key: selected.name.clone(),
             path: selected.dir.clone(),
@@ -407,17 +526,25 @@ fn run_steps(
     };
     let lock = Lockfile {
         version: lockfile::LOCK_VERSION,
-        zephyr: ZephyrLock {
-            url: cfg.zephyr.url.clone(),
-            revision: cfg.zephyr.version.trim().to_string(),
-            commit: zephyr_commit,
+        manifest: ManifestLock {
+            sha256: loaded.manifest_sha256.clone(),
         },
-        modules: module_commits,
+        projects,
         sdk: SdkLock {
             version: sdk_version.clone(),
+            toolchains,
         },
-        python: PythonLock::new(&cfg.python, packages),
+        python: PythonLock {
+            version: cfg.python.version.trim().to_string(),
+            packages,
+        },
     };
+    // Every part was verified on the way; this only guards against a part added later.
+    if opts.locked && plan.lock.as_ref() != Some(&lock) {
+        return Err(ZemError::LockStale {
+            reason: "the resolved environment differs from it".to_string(),
+        });
+    }
     let lock_note = if opts.locked || plan.lock.as_ref() == Some(&lock) {
         "zem.lock unchanged"
     } else {
@@ -432,7 +559,8 @@ fn run_steps(
         home,
         project.root(),
         ProjectEntry {
-            workspace: ws_key,
+            workspace: ws_name,
+            base_workspace: base_workspace.map(|b| b.key),
             venv: selected.name.clone(),
             sdk: sdk_version,
             last_sync: synced_at,
@@ -443,6 +571,7 @@ fn run_steps(
         project.write_activate_scripts(&exe)?;
     }
     steps.done(format!("{lock_note}, {}", project.state_path().display()));
+    drop(ws_locks);
 
     Ok(state)
 }

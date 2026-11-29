@@ -1,6 +1,6 @@
 # プロジェクトの west.yml と併用する設計
 
-> 状態: **設計案（ユーザー確認待ち）**。確認が取れるまで実装しない
+> 状態: **承認済み（2026-11-29）。ステップ 1 を実装済み**（§6 に、実装で設計から変えた点を記録）
 > 作成: 2026-11-29。対象: v0.3.4 の次
 > 前提: 既存の `zem.toml` / `zem.lock` / `state.json` との互換性は持たない。移行コードも書かない
 > 制約: 2026-12-09 の Zephyr meetup が終わるまで main は変えない。デモ環境（Homebrew の zem v0.3.4 と既存の `~/.zem`）には触れない
@@ -90,13 +90,15 @@ manifest:
 ```
 
 - `name-allowlist` に入れる HAL は、Zephyr のツリーでボードを解決して決める（今の sync と同じ `board_yml::resolve` → ベンダープロファイルの `hal_modules`、アーキテクチャのモジュール）。
-  - init の時点ではツリーがないので、**Zephyr を浅い部分クローン**で取得する。`git clone --depth 1 --filter=blob:none --sparse --branch <rev>` のあと `git sparse-checkout set boards soc`（ボードの解決に要るのは `boards/` と `soc/` の yaml だけ）。
+  - init の時点ではツリーがないので、**Zephyr を浅い部分クローン**で取得する。`git fetch --depth 1 --filter=blob:none origin <rev>`（ブランチ、タグ、SHA のどれでもよい）のあと、`git sparse-checkout set --no-cone` で `/west.yml`、`boards/**/*.{yml,yaml}`、`soc/**/*.{yml,yaml}` だけを取り出す（v4.2.0 で約 17 MB）。
   - 取得先は `~/.zem/cache/zephyr-index/<rev のハッシュ>/` とし、同じリビジョンの init では使い回す。`zem cache gc` の対象に入れる。
   - ネットワークに出られない場合や、ボードがツリーで見つからない場合（プロジェクトの `boards/` にしかない自作ボードなど）は、警告を出したうえで、zephyr の `import` を書かない west.yml（Zephyr 本体だけ）を書き出す。
     HAL を足す場所は、コメントで示す。sync は §2.4 の警告で HAL の不足を知らせる。
     ※ west は空の allowlist を「絞り込みなし」と扱い、全モジュールを取ってしまう。そのため、`name-allowlist: []` は書かない。
 - **既に `west.yml` があるディレクトリ**（既存の T2 プロジェクトに zem を入れる場合）では、`west.yml` を上書きしない。`zem.toml` だけを書き、hello world も既存のファイルがあれば書かない。`--force` は `zem.toml` だけを対象にする（west.yml は決して上書きしない）。
 - `--feature` は廃止する（モジュールの追加は west.yml の `name-allowlist` を編集する）。`--zephyr-version` は west.yml の `revision` に書く値として残す。
+- `--offline` を足す。ボードの検索を行わず、import のない west.yml を書く（テストと、ネットワークのない環境のため）。
+- `--name` は hello world の CMake のプロジェクト名にだけ使う。
 
 ### 2.4 ボードの HAL の自動追加をやめる
 
@@ -227,7 +229,8 @@ git の認証に必要な環境変数は、strict モードでも通す。
 1. **トップレベルの固定**（クローンの前）: プロジェクトの west.yml にある各プロジェクトについて、URL（`url`、または `remote` の `url-base` と `repo-path`/`name`）とリビジョン（`revision`、`defaults.revision`、どちらもなければ west の既定値 `master`）を求める。
    - 40 桁の SHA → そのまま使う。
    - それ以外で、`zem.lock` の `manifest.sha256` が west.yml と一致する → ロックにある同じ名前の commit で置き換える（ネットワークに出ない）。
-   - それ以外 → `git ls-remote <url> refs/heads/<rev> refs/tags/<rev>` を実行する。ブランチなら SHA に置き換え、タグならタグ名のまま残す（タグは動かないものとして扱う。動いた場合は、ロックの commit との比較で検出する）。
+   - それ以外 → `git ls-remote <url> refs/heads/<rev> refs/tags/<rev> refs/tags/<rev>^{}` を実行し、**ブランチもタグも** SHA に置き換える（注釈付きタグは `^{}` の指すコミット）。
+     タグを残すと、ロックのあるプロジェクト（ロックの commit で置き換える）とないプロジェクト（タグのまま）とで鍵が変わり、同じ中身なのに workspace を共有できなくなるため、すべて SHA にそろえる。
    - `zem sync --update` はロックを使わず、必ず ls-remote する。
    - 書き換えは YAML の値（`serde_yaml_ng::Value`）に対して行う。知らないキー（`groups`、`userdata`、`submodules`、`clone-depth` など）は、そのまま残す。
 2. **鍵**: 固定済み manifest を正規化（キーをソートした JSON）し、`"zem-workspace-v2"`、固定済み manifest、ロックの上書き一覧（次の 3.）を連結したものの sha256 の先頭 16 桁を鍵にする。コメントや書式だけが違う west.yml どうしも共有できる。
@@ -258,7 +261,7 @@ zem を通さない素の `west` は、zem の workspace を知らないので�
 ### 3.4 浅い取得
 
 - 既定は今と同じ `west update --narrow -o=--depth=1`。凍結後はすべて SHA なので、`--narrow` で必要なコミットだけを取る。
-- 浅い SHA 取得を拒否するサーバー（`uploadpack.allowReachableSHA1InWant` が無効な自前の git サーバーなど）では、エラーになったら一度だけ `--narrow` と depth を外した `west update` で再試行する（west がブランチとタグをすべて取得し、その中から SHA を探す）。
+- 浅い SHA 取得を拒否するサーバー（ステップ 1 で実装）（`uploadpack.allowReachableSHA1InWant` が無効な自前の git サーバーなど）では、エラーになったら一度だけ `--narrow` と depth を外した `west update` で再試行する（west がブランチとタグをすべて取得し、その中から SHA を探す）。
 - west.yml に `clone-depth` が書かれていれば、west がそれに従う（zem は手を出さない）。
 - 浅い取得をやめる設定（`[sync].shallow = false` など）は、v1 では設けない。要望が出たら足す。
 
@@ -275,7 +278,7 @@ zem を通さない素の `west` は、zem の workspace を知らないので�
    v1 はこれを受け入れる（git オブジェクトの共有はスコープ外）。将来の候補は、west の `--name-cache`（既存の workspace から `git clone` する。初回のセットアップでしか使わず、あとに依存を残さない）。
    `zem cache gc` が、どのプロジェクトからも参照されない workspace を消すことが前提になる。
 2. **ls-remote の分のネットワーク**: ロックがないか、west.yml が変わったときは、ブランチやタグのプロジェクトごとに ls-remote する。private リポジトリでは、ここで初めて認証エラーが出ることがある。エラー文言で、どのプロジェクトの URL かを示す。
-3. **west のバージョン**: `--freeze --active-only` を使うので、共有の west venv に入れる west の最低バージョンを固定する（例: `west>=1.2`。実装時に確認する）。今は、版を指定せずに最新を入れている。
+3. **west のバージョン**: `--active-only` は west 1.4.0 で入った（1.2.0、1.3.0 にはない。確認済み）。共有の west venv には `west>=1.4` を入れる。
 4. **プロジェクトの名前の衝突**: 2 つのプロジェクトが同じ鍵になるのは中身が同じときだけなので、名前の衝突は起こらない（今の project-filter 方式の問題は解消する）。
 5. **meetup のデモ**: 開発中のバイナリは `target/debug/zem` だけを使い、テストでは必ず `ZEM_HOME` をスクラッチのディレクトリに向ける。`cargo install` はしない。
 
@@ -287,10 +290,27 @@ zem を通さない素の `west` は、zem の workspace を知らないので�
 | # | ブランチ | 内容 | 追加の実機確認 |
 |---|---|---|---|
 | 0 | `west-yml/design` | この設計メモ | — |
-| 1 | `west-yml/1-core` | 新しい `zem.toml` の型（`[blobs].accept`、`build_tools`、`requirements`、`[sdk].toolchains`）。west.yml の読み込みと検証（§3.1）、トップレベルの固定、正規化、鍵（§3.2）。`WorkspaceStore` の作り直し（凍結、ロックによる上書き、再 update、project-filter の削除）。`zem.lock` v2、`state.json` のハッシュに west.yml を追加、`--locked` の新しい定義。HAL の警告（§2.4）。`[blobs].accept` の取得（検証は 3 で）。`zem init` が west.yml を書く（HAL は浅い部分クローンで解決） | 既存の T2 風 west.yml（ブランチ指定を含む）で sync、`--locked` の一致と不一致 |
-| 2 | `west-yml/2-modules` | モジュールの `board_root` によるボードの解決、`module.yml` の pip requirements、`[python].requirements` | ローカルに作った private 相当のリポジトリ（`zephyr/module.yml`、`board_root`、requirements を持つ）を west.yml に追加。`hal_espressif` を fork 相当のローカルリポジトリに差し替え |
-| 3 | `west-yml/3-guards` | `[blobs].accept` の検証、`zem west update` / `init` の阻止、浅い取得の再試行、git 認証の環境変数、旧 `zem.toml` のヒント | strict モードで SSH の private リポジトリ相当（`GIT_SSH_COMMAND`）を取得 |
-| 4 | `west-yml/4-cleanup` | `zem cache gc` と `zem doctor` の追従（`ws-<hash>`、zephyr-index キャッシュ）、README と CHANGELOG | gc で古い workspace が消えること |
+| 1 | `west-yml/1-core` | 新しい `zem.toml`（`[blobs].accept`、`build_tools`、`requirements`、`[sdk].toolchains`）と旧形式のヒント。west.yml の読み込みと検証（§3.1）、ブランチとタグの固定、正規化、鍵（§3.2）。`WorkspaceStore` の作り直し（凍結、ロックによる上書き、浅い取得の再試行、project-filter の削除）。`zem.lock` v2、`state.json` のハッシュに west.yml を追加、`--locked` の新しい定義。HAL と blob の警告（§2.4）。`[blobs].accept` の取得（名前が解決結果にあるかだけ確認）。`zem init` が west.yml を書く（HAL は Zephyr のボード情報を部分取得して解決）。README と CHANGELOG | ブランチを指す会社 manifest の import（T3 相当、ローカルの git リポジトリ）、ロックで import 先を古いコミットに固定する経路、`--locked` の一致と不一致、コメントだけの変更で workspace を共有すること |
+| 2 | `west-yml/2-modules` | モジュールの `board_root` によるボードの解決、`module.yml` の pip requirements | ローカルに作った private 相当のリポジトリ（`zephyr/module.yml`、`board_root`、requirements を持つ）を west.yml に追加。`hal_espressif` を fork 相当のローカルリポジトリに差し替え |
+| 3 | `west-yml/3-guards` | `[blobs].accept` が `module.yml` の `blobs:` を持つかの検証、`zem west update` / `init` の阻止、git 認証の環境変数（strict モード） | strict モードで SSH の private リポジトリ相当（`GIT_SSH_COMMAND`）を取得 |
+| 4 | `west-yml/4-cleanup` | `zem cache gc` / `list` と `zem doctor` の追従（zephyr-index キャッシュ）、残りの文書 | gc で古い workspace と index が消えること |
 
 各 PR の本文には、テスト計画と実機での結果を書く。レビューは、差分とリポジトリだけを渡した中立な子セッションに依頼する。
 マージとリリースは、ユーザーの指示があるまで行わない。
+
+## 6. 実装で設計から変えた点
+
+- **タグも SHA に固定する**（§3.2）。設計案ではタグ名を残す予定だったが、ロックの有無で鍵が変わってしまうため。
+- **`[python].requirements` はステップ 1 で実装した**（venv の鍵に、ファイルの中身のハッシュを含める）。
+- **ロックで import 先を上書きする経路**は、まず固定済み manifest の鍵で workspace を作り（なければ）、凍結した一覧とロックを比べ、違うプロジェクトがあれば「固定済み manifest＋上書き一覧」の鍵で別の workspace を凍結済み manifest から作る。
+  既存の workspace の中身は決して書き換えない。この経路では workspace を 2 つ作ることがあるが、import 先がブランチを指し、かつロックが古い場合に限られる。
+- `zem sync --update` は、鍵が変わらなければ（すべて SHA の west.yml）、既存の workspace に `west update` をかけ直す（チェックアウトの修復）。manifest は変えない。
+- sync のステップは 8 つになった（「Resolve west.yml」を追加）。
+- **レビューを受けて直した点**（中立な子セッションのレビュー）:
+  - ロックで import 先を上書きした場合、元の workspace（凍結した manifest を読むために要る）も `state.json` と `projects.json` に `base_workspace` として記録し、`zem cache gc` が消さないようにした。
+  - `zem sync --update` が import 先のブランチを動かさなかった。workspace に固定済み manifest（`manifest/pinned.yml`）も残し、`--update` では `west manifest --resolve` でそこからブランチのプロジェクトを洗い出して ls-remote し、動いていれば上書きと同じ仕組みで派生した workspace を作るようにした。
+  - 同じ名前のブランチとタグがあるとき、git と同じくタグを優先するようにした。`refs/tags/...` と書かれたリビジョンも、指すコミットに解決する。
+  - `zem.lock` の west.yml の sha256 は、改行を LF にそろえ BOM を除いてから計算する（Windows の `core.autocrlf` で一致しなくなるのを防ぐ）。
+  - west.yml 自身の `group-filter` で無効になるプロジェクトは、リビジョンを解決しない。短縮した SHA は「40 桁で書く」と案内する。
+  - `--locked` の不一致は、項目ごとに名前を出す（SDK のツールチェーンは SDK を入れる前に確かめる）。
+  - `url-base` のない remote、west.yml があるときの `--zephyr-version`（無視する旨を警告）、ブランチを指す init 用のボード情報（毎回取り直す）。

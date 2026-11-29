@@ -35,6 +35,14 @@ impl ProjectDir {
         &self.root
     }
 
+    /// The project directory's name, for messages.
+    pub fn name(&self) -> String {
+        self.root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.root.display().to_string())
+    }
+
     pub fn state_dir(&self) -> PathBuf {
         self.root.join(PROJECT_STATE_DIR)
     }

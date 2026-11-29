@@ -1,33 +1,27 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use crate::config::{LoadedConfig, RevisionKind, SdkVersion, validate};
+use crate::config::{LoadedConfig, SdkVersion, validate};
 use crate::error::Result;
-use crate::home::{VenvKey, WorkspaceKey, ZemHome};
-use crate::lockfile::{self, Lockfile};
-use crate::manifest::project_modules;
+use crate::home::{WorkspaceKey, ZemHome};
+use crate::lockfile::{self, Lockfile, Pins};
+use crate::manifest::{ProjectManifest, ZEPHYR_PROJECT};
 use crate::project::ProjectDir;
 use crate::store::venv;
 
-/// Everything `zem sync` will create or reuse for a project, resolved without network access.
+/// Everything `zem sync` can tell without network access.
 #[derive(Debug, Clone)]
 pub struct SyncPlan {
     pub project: ProjectDir,
     pub zem_home: PathBuf,
     /// The board as written in zem.toml.
     pub board: String,
-    /// Modules zem.toml asks for. Sync adds the board's HAL (and its architecture's modules)
-    /// once it has resolved the board from the Zephyr tree.
-    pub modules: BTreeSet<String>,
-    pub workspace_key: WorkspaceKey,
-    pub workspace_dir: PathBuf,
-    /// A branch revision whose commit is not pinned yet; sync resolves it and calls
-    /// [`SyncPlan::pin_commit`] so the shared workspace never follows a moving branch.
-    pub unresolved_branch: bool,
-    pub venv_name: String,
-    /// Where `venv_name` lives. The venv sync uses can be a sibling of this one.
-    pub venv_dir: PathBuf,
+    /// The project's west.yml, as written.
+    pub manifest: ProjectManifest,
+    /// The workspace, when every revision of west.yml is a commit or pinned by zem.lock.
+    /// Otherwise sync knows it only after resolving branches and tags.
+    pub workspace_dir: Option<PathBuf>,
     /// The shared west venv that runs west before and during the workspace update.
     pub west_dir: PathBuf,
     pub sdk_version: SdkVersion,
@@ -38,84 +32,78 @@ pub struct SyncPlan {
 
 pub fn plan(loaded: &LoadedConfig, home: &ZemHome) -> Result<SyncPlan> {
     let cfg = &loaded.config;
-    let validated = validate(cfg)?;
+    validate(cfg)?;
     let project = ProjectDir::new(&loaded.root, home)?;
     let lock = lockfile::read(&loaded.root)?;
+    let manifest = ProjectManifest::parse(&loaded.manifest_path, &loaded.manifest_text)?;
 
-    let branch = matches!(validated.revision, RevisionKind::Branch);
-    let locked_commit = lock
-        .as_ref()
-        .filter(|l| l.zephyr.matches(cfg))
-        .map(|l| l.zephyr.commit.as_str());
-    let workspace_revision = match locked_commit {
-        Some(commit) if branch => commit,
-        _ => &cfg.zephyr.version,
-    };
+    let pins = Pins::new(lock.as_ref(), cfg, &loaded.manifest_sha256, false)?;
+    let mut pinned = manifest.clone();
+    let offline = pin_from_lock(&mut pinned, &pins);
+    let workspace_dir = offline.then(|| {
+        let base = home.workspace_dir(&WorkspaceKey::new(&pinned.canonical(), &BTreeMap::new()));
+        // When zem.lock pins imported projects elsewhere, the last sync derived a workspace
+        // from this one; that is the one the next sync reuses.
+        project
+            .read_state()
+            .ok()
+            .flatten()
+            .filter(|s| s.base_workspace.as_ref().is_some_and(|b| b.path == base))
+            .map(|s| s.workspace.path)
+            .unwrap_or(base)
+    });
     let sdk_dir = match &cfg.sdk.version {
         SdkVersion::Exact(v) => Some(home.sdk_install_dir(v)),
         SdkVersion::Auto => None,
     };
-
-    let (workspace_key, venv_key) = keys(loaded, workspace_revision);
-    let plan = SyncPlan {
+    Ok(SyncPlan {
         board: cfg.target.board.trim().to_string(),
-        modules: project_modules(cfg, None),
         zem_home: home.root().to_path_buf(),
         project,
-        workspace_dir: home.workspace_dir(&workspace_key),
-        workspace_key,
-        unresolved_branch: branch && locked_commit.is_none(),
+        warnings: manifest.warnings.clone(),
+        manifest,
+        workspace_dir,
         west_dir: venv::west_dir(home, &cfg.python.version),
-        venv_name: venv_key.dir_name(),
-        venv_dir: home.venv_dir(&venv_key),
         sdk_version: cfg.sdk.version.clone(),
         sdk_dir,
         lock,
-        warnings: validated.warnings,
-    };
-    Ok(plan)
+    })
 }
 
-fn keys(loaded: &LoadedConfig, revision: &str) -> (WorkspaceKey, VenvKey) {
-    let cfg = &loaded.config;
-    let workspace = WorkspaceKey::new(&cfg.zephyr.url, revision);
-    let venv = VenvKey::new(
-        workspace.clone(),
-        &cfg.python.version,
-        &cfg.python.extra_requirements,
-        cfg.python.install_cmake_ninja,
-    );
-    (workspace, venv)
+/// Pin every branch or tag that zem.lock has a commit for. True when nothing is left to
+/// resolve over the network.
+pub fn pin_from_lock(manifest: &mut ProjectManifest, pins: &Pins) -> bool {
+    let unpinned: Vec<_> = manifest.unpinned().cloned().collect();
+    let mut complete = true;
+    for project in unpinned {
+        match pins.commit(&project.name, &project.url) {
+            Some(commit) => manifest.pin(&project.name, commit),
+            None => complete = false,
+        }
+    }
+    complete
 }
 
 impl SyncPlan {
-    /// Key the workspace (and its venv) by the commit a branch currently points to.
-    pub fn pin_commit(&mut self, loaded: &LoadedConfig, home: &ZemHome, commit: &str) {
-        let (workspace_key, venv_key) = keys(loaded, commit);
-        self.workspace_dir = home.workspace_dir(&workspace_key);
-        self.workspace_key = workspace_key;
-        self.venv_name = venv_key.dir_name();
-        self.venv_dir = home.venv_dir(&venv_key);
-        self.unresolved_branch = false;
-    }
-
     pub fn render(&self) -> String {
         let mut out = String::new();
-        let modules: Vec<_> = self.modules.iter().map(String::as_str).collect();
         let sdk = match (&self.sdk_version, &self.sdk_dir) {
             (SdkVersion::Exact(v), Some(dir)) => format!("{v} ({})", dir.display()),
             _ => "auto (from zephyr/SDK_VERSION)".to_string(),
         };
-        let workspace = if self.unresolved_branch {
-            format!(
-                "resolved from `{}` during sync",
-                self.workspace_key.revision()
-            )
-        } else {
-            self.workspace_dir.display().to_string()
+        let zephyr = self
+            .manifest
+            .projects()
+            .iter()
+            .find(|p| p.name == ZEPHYR_PROJECT)
+            .map(|p| format!("zephyr {}", p.revision))
+            .unwrap_or_else(|| "zephyr from an imported manifest".to_string());
+        let workspace = match &self.workspace_dir {
+            Some(dir) => dir.display().to_string(),
+            None => "decided once sync pins west.yml's branches and tags".to_string(),
         };
         let lock = match &self.lock {
-            Some(lock) => format!("{} ({})", lockfile::LOCK_FILE, short(&lock.zephyr.commit)),
+            Some(lock) => format!("{} ({} projects)", lockfile::LOCK_FILE, lock.projects.len()),
             None => "none (created by sync)".to_string(),
         };
         let rows = [
@@ -129,18 +117,12 @@ impl SyncPlan {
                 ),
             ),
             (
-                "modules",
-                modules
-                    .iter()
-                    .copied()
-                    .chain(["the board's HAL (added during sync)"])
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                "west.yml",
+                format!("{zephyr}, {} projects", self.manifest.projects().len()),
             ),
             ("ZEM_HOME", self.zem_home.display().to_string()),
             ("workspace", workspace),
             ("west venv", self.west_dir.display().to_string()),
-            ("venv", self.venv_dir.display().to_string()),
             ("sdk", sdk),
             ("lock", lock),
             (
@@ -163,20 +145,45 @@ pub fn short(sha: &str) -> &str {
 mod tests {
     use super::*;
 
-    #[test]
-    fn leaves_the_board_to_sync() {
+    fn project(west_yml: &str) -> (tempfile::TempDir, LoadedConfig) {
         let tmp = tempfile::tempdir().unwrap();
-        let text = "schema = 1\n[project]\nname = \"p\"\n[zephyr]\nversion = \"v4.2.0\"\n[target]\nboard = \"esp32s3_devkitc\"\n[modules]\nfeatures = [\"mbedtls\"]\n";
-        std::fs::write(tmp.path().join("zem.toml"), text).unwrap();
+        std::fs::write(
+            tmp.path().join("zem.toml"),
+            "[target]\nboard = \"esp32s3_devkitc\"\n",
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("west.yml"), west_yml).unwrap();
         let loaded = crate::config::load(tmp.path()).unwrap();
-        let home = ZemHome::new(tmp.path().join("zh"));
-        let plan = plan(&loaded, &home).unwrap();
+        (tmp, loaded)
+    }
+
+    #[test]
+    fn branches_leave_the_workspace_to_sync() {
+        let (tmp, loaded) = project(
+            "manifest:\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n      revision: main\n",
+        );
+        let plan = plan(&loaded, &ZemHome::new(tmp.path().join("zh"))).unwrap();
         assert_eq!(plan.board, "esp32s3_devkitc");
-        // The HAL comes from the tree; only what zem.toml names is known up front.
-        assert_eq!(plan.modules.iter().collect::<Vec<_>>(), ["mbedtls"]);
+        assert!(plan.workspace_dir.is_none());
+        let text = plan.render();
+        assert!(text.contains("zephyr main, 1 projects"), "{text}");
+        assert!(text.contains("resolved from the Zephyr tree during sync"));
+    }
+
+    #[test]
+    fn commits_name_the_workspace_up_front() {
+        let sha = "413b789deb391d3a37d06b463288a5fe765ee57e";
+        let (tmp, loaded) = project(&format!(
+            "manifest:\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n      revision: {sha}\n"
+        ));
+        let home = ZemHome::new(tmp.path().join("zh"));
+        let dir = plan(&loaded, &home).unwrap().workspace_dir.unwrap();
+        assert!(dir.starts_with(home.workspaces_dir()));
         assert!(
-            plan.render()
-                .contains("resolved from the Zephyr tree during sync")
+            dir.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("ws-")
         );
     }
 }

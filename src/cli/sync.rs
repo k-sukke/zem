@@ -19,11 +19,7 @@ pub struct SyncArgs {
     #[arg(short, long)]
     pub verbose: bool,
 
-    /// Accept the licenses of binary blobs (same as [blobs].accept_licenses = true)
-    #[arg(long)]
-    pub accept_blob_licenses: bool,
-
-    /// Re-run `west update` and blob fetching, and re-resolve what zem.lock pins
+    /// Resolve west.yml's branches and tags again, and re-run `west update` and blob fetching
     #[arg(long, conflicts_with = "locked")]
     pub update: bool,
 
@@ -49,7 +45,6 @@ pub fn run(ctx: &Context, args: SyncArgs) -> Result<ExitCode> {
     println!();
     let opts = SyncOptions {
         verbose: args.verbose,
-        accept_blob_licenses: args.accept_blob_licenses,
         update: args.update,
         locked: args.locked,
     };
@@ -57,7 +52,7 @@ pub fn run(ctx: &Context, args: SyncArgs) -> Result<ExitCode> {
     println!(
         "\n{} {} is ready for {}",
         style("✓").green().bold(),
-        loaded.config.project.name,
+        plan.project.name(),
         state.target.board
     );
     Ok(ExitCode::SUCCESS)

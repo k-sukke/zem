@@ -83,6 +83,12 @@ impl ZemHome {
         self.cache_dir().join("zephyr")
     }
 
+    /// Sparse checkouts of Zephyr's board and SoC metadata that `zem init` reads to find a
+    /// board's modules before any workspace exists.
+    pub fn zephyr_index_dir(&self) -> PathBuf {
+        self.cache_dir().join("zephyr-index")
+    }
+
     /// Stores are moved here before deletion, so an interrupted delete never leaves a
     /// half-removed store that still has a valid marker.
     pub fn trash_dir(&self) -> PathBuf {
@@ -148,7 +154,7 @@ mod tests {
             home.sdk_install_dir("0.17.4"),
             Path::new("zh").join("sdk").join("zephyr-sdk-0.17.4")
         );
-        let ws = WorkspaceKey::new("https://github.com/zephyrproject-rtos/zephyr", "v4.2.0");
+        let ws = WorkspaceKey::new("{}", &Default::default());
         assert!(home.workspace_dir(&ws).starts_with(home.workspaces_dir()));
     }
 }

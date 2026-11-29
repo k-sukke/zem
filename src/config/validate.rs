@@ -2,7 +2,6 @@ use super::ZemConfig;
 use crate::board::BoardId;
 use crate::error::{Result, ZemError};
 
-pub const SUPPORTED_SCHEMA: u32 = 1;
 const MIN_ZEPHYR_MAJOR: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,54 +55,32 @@ pub fn classify_revision(rev: &str) -> RevisionKind {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct Validated {
-    pub revision: RevisionKind,
-    pub warnings: Vec<String>,
+/// The oldest Zephyr release zem supports (HWMv2 board metadata).
+pub fn check_zephyr_revision(rev: &str) -> std::result::Result<(), String> {
+    match classify_revision(rev) {
+        RevisionKind::Release { major, .. } if major < MIN_ZEPHYR_MAJOR => Err(format!(
+            "Zephyr `{rev}` is not supported; zem requires Zephyr v{MIN_ZEPHYR_MAJOR}.0 or later"
+        )),
+        _ => Ok(()),
+    }
 }
 
-pub fn validate(cfg: &ZemConfig) -> Result<Validated> {
+/// Checks that need nothing but zem.toml. Whether `[blobs].accept` names real modules is
+/// checked by sync, once west.yml is resolved.
+pub fn validate(cfg: &ZemConfig) -> Result<()> {
     let mut problems = Vec::new();
-    let mut warnings = Vec::new();
 
-    if cfg.schema != SUPPORTED_SCHEMA {
-        problems.push(format!(
-            "schema = {} is not supported by this zem (expected {SUPPORTED_SCHEMA})",
-            cfg.schema
-        ));
-    }
-
-    if !is_name(&cfg.project.name) {
-        problems.push(format!(
-            "[project].name `{}` must be non-empty and use only letters, digits, `_`, `-` or `.`",
-            cfg.project.name
-        ));
-    }
-
-    let revision = classify_revision(&cfg.zephyr.version);
-    match &revision {
-        RevisionKind::Release { major, .. } if *major < MIN_ZEPHYR_MAJOR => problems.push(format!(
-            "[zephyr].version `{}` is not supported; zem requires Zephyr v{MIN_ZEPHYR_MAJOR}.0 or later",
-            cfg.zephyr.version
-        )),
-        RevisionKind::Branch => warnings.push(format!(
-            "[zephyr].version `{}` looks like a branch; sync pins its current commit in zem.lock \
-             and only moves to a newer one with `zem sync --update`. Prefer a release tag",
-            cfg.zephyr.version
-        )),
-        _ => {}
-    }
-    if cfg.zephyr.version.trim().is_empty() {
-        problems.push("[zephyr].version must not be empty".to_string());
-    }
-    if cfg.zephyr.url.trim().is_empty() {
-        problems.push("[zephyr].url must not be empty".to_string());
-    }
-
-    for name in &cfg.modules.extra {
+    for name in &cfg.blobs.accept {
         if !is_module_name(name) {
             problems.push(format!(
-                "[modules].extra entry `{name}` is not a valid west project name"
+                "[blobs].accept entry `{name}` is not a valid west project name"
+            ));
+        }
+    }
+    for toolchain in &cfg.sdk.toolchains {
+        if !is_module_name(toolchain) {
+            problems.push(format!(
+                "[sdk].toolchains entry `{toolchain}` is not a valid toolchain name"
             ));
         }
     }
@@ -129,8 +106,7 @@ pub fn validate(cfg: &ZemConfig) -> Result<Validated> {
 
     // Only the form of the name: the board itself is looked up in the Zephyr tree by sync.
     BoardId::parse(&cfg.target.board)?;
-
-    Ok(Validated { revision, warnings })
+    Ok(())
 }
 
 fn is_name(s: &str) -> bool {
@@ -158,10 +134,8 @@ mod tests {
     use super::*;
     use crate::config::parse;
 
-    fn config(board: &str, version: &str) -> ZemConfig {
-        let text = format!(
-            "schema = 1\n[project]\nname = \"demo\"\n[zephyr]\nversion = \"{version}\"\n[target]\nboard = \"{board}\"\n"
-        );
+    fn config(board: &str) -> ZemConfig {
+        let text = format!("[target]\nboard = \"{board}\"\n");
         parse(Path::new("zem.toml"), &text).unwrap()
     }
 
@@ -185,15 +159,6 @@ mod tests {
                 prerelease: Some("rc1".into())
             }
         );
-        assert_eq!(
-            classify_revision("4.1"),
-            RevisionKind::Release {
-                major: 4,
-                minor: 1,
-                patch: 0,
-                prerelease: None
-            }
-        );
         assert_eq!(classify_revision(&"a".repeat(40)), RevisionKind::Commit);
         assert_eq!(classify_revision("main"), RevisionKind::Branch);
         assert_eq!(classify_revision("v4-branch"), RevisionKind::Branch);
@@ -201,7 +166,7 @@ mod tests {
 
     #[test]
     fn rejects_env_names_shells_cannot_set() {
-        let mut cfg = config("esp32c3_devkitm", "v4.2.0");
+        let mut cfg = config("esp32c3_devkitm");
         cfg.env.set.insert("X\necho INJECTED".into(), "1".into());
         cfg.env.passthrough.push("A;B".into());
         cfg.env.passthrough.push("MY_TOKEN".into());
@@ -215,35 +180,24 @@ mod tests {
     }
 
     #[test]
-    fn accepts_v4_release() {
-        let v = validate(&config("esp32c3_devkitm", "v4.2.0")).unwrap();
-        assert!(v.warnings.is_empty());
-        assert!(v.revision.is_immutable());
-    }
-
-    #[test]
-    fn rejects_v3() {
-        let err = validate(&config("esp32c3_devkitm", "v3.7.0")).unwrap_err();
-        assert!(err.to_string().contains("v4.0 or later"), "{err}");
-    }
-
-    #[test]
-    fn warns_on_branch() {
-        let v = validate(&config("esp32s3_devkitc", "main")).unwrap();
-        assert_eq!(v.warnings.len(), 1, "{:?}", v.warnings);
+    fn zephyr_v4_or_later() {
+        assert!(check_zephyr_revision("v4.2.0").is_ok());
+        assert!(check_zephyr_revision("main").is_ok());
+        let err = check_zephyr_revision("v3.7.0").unwrap_err();
+        assert!(err.contains("v4.0 or later"), "{err}");
     }
 
     #[test]
     fn checks_only_the_form_of_the_board_name() {
         // Any well-formed name passes; sync looks it up in the tree.
-        assert!(validate(&config("nrf52840dk/nrf52840", "v4.2.0")).is_ok());
-        assert!(validate(&config("my board", "v4.2.0")).is_err());
+        assert!(validate(&config("nrf52840dk/nrf52840")).is_ok());
+        assert!(validate(&config("my board")).is_err());
     }
 
     #[test]
     fn collects_multiple_problems() {
-        let mut cfg = config("esp32c3_devkitm", "v4.2.0");
-        cfg.project.name = "bad name".into();
+        let mut cfg = config("esp32c3_devkitm");
+        cfg.blobs.accept.push("bad name".into());
         cfg.python.version = "three".into();
         match validate(&cfg).unwrap_err() {
             ZemError::ConfigInvalid { problems } => assert_eq!(problems.len(), 2),

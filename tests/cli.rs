@@ -32,7 +32,15 @@ impl Sandbox {
 
     fn init(&self, board: &str) {
         self.zem()
-            .args(["init", "--yes", "--name", "demo", "--board", board])
+            .args([
+                "init",
+                "--yes",
+                "--offline",
+                "--name",
+                "demo",
+                "--board",
+                board,
+            ])
             .assert()
             .success();
     }
@@ -45,12 +53,11 @@ fn init_writes_config_and_gitignore() {
         .args([
             "init",
             "--yes",
+            "--offline",
             "--name",
             "blinky",
             "--board",
             "esp32s3_devkitc",
-            "--feature",
-            "mbedtls",
         ])
         .assert()
         .success()
@@ -59,7 +66,11 @@ fn init_writes_config_and_gitignore() {
     // Written as typed: sync adds the default CPU cluster from the tree.
     let config = fs::read_to_string(sb.path().join("zem.toml")).unwrap();
     assert!(config.contains(r#"board = "esp32s3_devkitc""#), "{config}");
-    assert!(config.contains(r#"features = ["mbedtls"]"#), "{config}");
+    assert!(config.contains("accept = []"), "{config}");
+    // Offline, the board's modules are unknown: Zephyr is imported without any.
+    let west_yml = fs::read_to_string(sb.path().join("west.yml")).unwrap();
+    assert!(west_yml.contains("revision: v4.2.0\n"), "{west_yml}");
+    assert!(!west_yml.contains("\n      import:"), "{west_yml}");
     assert_eq!(
         fs::read_to_string(sb.path().join(".gitignore")).unwrap(),
         "build/\n"
@@ -71,19 +82,25 @@ fn init_refuses_to_overwrite_without_force() {
     let sb = Sandbox::new();
     sb.init("esp32c3_devkitm");
     sb.zem()
-        .args(["init", "--yes", "--board", "esp32c3_devkitm"])
+        .args(["init", "--yes", "--offline", "--board", "esp32c3_devkitm"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("already exists"));
+    let west_yml = sb.path().join("west.yml");
+    let mine =
+        "manifest:\n  projects:\n    - name: zephyr\n      url: https://example.com/zephyr\n";
+    fs::write(&west_yml, mine).unwrap();
     sb.zem()
         .args(["init", "--yes", "--board", "esp32c6_devkitc", "--force"])
         .assert()
-        .success();
+        .success()
+        .stdout(predicate::str::contains("kept as it is"));
     assert!(
         fs::read_to_string(sb.path().join("zem.toml"))
             .unwrap()
             .contains("esp32c6_devkitc")
     );
+    assert_eq!(fs::read_to_string(&west_yml).unwrap(), mine);
 }
 
 #[test]
@@ -102,7 +119,13 @@ fn init_leaves_unknown_socs_to_sync() {
     // The tree decides whether the SoC's vendor is supported; init only says so.
     let sb = Sandbox::new();
     sb.zem()
-        .args(["init", "--yes", "--board", "nrf52840dk/nrf52840"])
+        .args([
+            "init",
+            "--yes",
+            "--offline",
+            "--board",
+            "nrf52840dk/nrf52840",
+        ])
         .assert()
         .success()
         .stdout(predicate::str::contains("looked up in the Zephyr tree"))
@@ -116,6 +139,7 @@ fn init_rejects_old_zephyr() {
         .args([
             "init",
             "--yes",
+            "--offline",
             "--board",
             "esp32c3_devkitm",
             "--zephyr-version",
@@ -138,10 +162,10 @@ fn sync_dry_run_shows_shared_locations() {
         .stdout(predicate::str::contains(
             "resolved from the Zephyr tree during sync",
         ))
+        .stdout(predicate::str::contains("zephyr v4.2.0, 1 projects"))
         .stdout(predicate::str::contains(
-            "the board's HAL (added during sync)",
-        ))
-        .stdout(predicate::str::contains("zephyr-v4.2.0-"));
+            "decided once sync pins west.yml's branches and tags",
+        ));
     assert!(
         fs::read_dir(sb.zem_home.path()).unwrap().next().is_none(),
         "dry run must not touch ZEM_HOME"
@@ -153,21 +177,32 @@ fn sync_dry_run_shows_shared_locations() {
 }
 
 #[test]
-fn projects_with_same_zephyr_share_a_workspace() {
+fn projects_with_the_same_manifest_share_a_workspace() {
     let a = Sandbox::new();
     let b = Sandbox::new();
+    let c = Sandbox::new();
     a.init("esp32c3_devkitm");
-    b.zem()
-        .args([
-            "init",
-            "--yes",
-            "--board",
-            "esp32s3_devkitc",
-            "--feature",
-            "mbedtls",
-        ])
-        .assert()
-        .success();
+    b.init("esp32s3_devkitc");
+    c.init("esp32c3_devkitm");
+    let sha = "413b789deb391d3a37d06b463288a5fe765ee57e";
+    let manifest = |allowlist: &str| {
+        format!(
+            "manifest:\n  projects:\n    - name: zephyr\n      url: https://github.com/zephyrproject-rtos/zephyr\n      revision: {sha}\n      import:\n        name-allowlist: [{allowlist}]\n"
+        )
+    };
+    fs::write(a.path().join("west.yml"), manifest("hal_espressif")).unwrap();
+    // Layout and comments do not matter, only the manifest's content.
+    fs::write(
+        b.path().join("west.yml"),
+        format!("# mine\n{}", manifest("hal_espressif"))
+            .replace("[hal_espressif]", "\n          - hal_espressif"),
+    )
+    .unwrap();
+    fs::write(
+        c.path().join("west.yml"),
+        manifest("hal_espressif, mbedtls"),
+    )
+    .unwrap();
 
     let workspace_line = |sb: &Sandbox| {
         let out = sb
@@ -176,6 +211,7 @@ fn projects_with_same_zephyr_share_a_workspace() {
             .env("ZEM_HOME", "/shared/zem")
             .output()
             .unwrap();
+        assert!(out.status.success(), "{out:?}");
         String::from_utf8(out.stdout)
             .unwrap()
             .lines()
@@ -183,7 +219,48 @@ fn projects_with_same_zephyr_share_a_workspace() {
             .unwrap()
             .to_string()
     };
+    assert!(workspace_line(&a).contains("ws-"), "{}", workspace_line(&a));
     assert_eq!(workspace_line(&a), workspace_line(&b));
+    assert_ne!(workspace_line(&a), workspace_line(&c));
+}
+
+#[test]
+fn sync_needs_west_yml_and_the_new_zem_toml() {
+    let sb = Sandbox::new();
+    sb.init("esp32c3_devkitm");
+    fs::remove_file(sb.path().join("west.yml")).unwrap();
+    sb.zem()
+        .args(["sync", "--dry-run"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("west.yml not found"));
+
+    fs::write(
+        sb.path().join("zem.toml"),
+        "schema = 1\n[project]\nname = \"old\"\n[target]\nboard = \"esp32c3_devkitm\"\n",
+    )
+    .unwrap();
+    sb.zem()
+        .args(["sync", "--dry-run"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("zem init --force"));
+}
+
+#[test]
+fn sync_rejects_self_imports() {
+    let sb = Sandbox::new();
+    sb.init("esp32c3_devkitm");
+    fs::write(
+        sb.path().join("west.yml"),
+        "manifest:\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n  self:\n    import: submanifests\n",
+    )
+    .unwrap();
+    sb.zem()
+        .args(["sync", "--dry-run"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("self: import"));
 }
 
 #[test]
@@ -298,6 +375,7 @@ fn branch_revisions_use_the_locked_commit() {
         .args([
             "init",
             "--yes",
+            "--offline",
             "--name",
             "demo",
             "--board",
@@ -311,26 +389,31 @@ fn branch_revisions_use_the_locked_commit() {
         .args(["sync", "--dry-run"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("resolved from `main` during sync"))
+        .stdout(predicate::str::contains("decided once sync pins"))
         .stdout(predicate::str::contains("none (created by sync)"));
 
-    let commit = "02f236e1206013b780c522f4edc47badbaeb2a62";
-    fs::write(
-        sb.path().join("zem.lock"),
+    let west_yml = fs::read(sb.path().join("west.yml")).unwrap();
+    let lock = |sha256: &str| {
         format!(
-            r#"version = 1
-[zephyr]
+            r#"version = 2
+[manifest]
+sha256 = "{sha256}"
+[[projects]]
+name = "zephyr"
 url = "https://github.com/zephyrproject-rtos/zephyr"
-revision = "main"
-commit = "{commit}"
+commit = "02f236e1206013b780c522f4edc47badbaeb2a62"
 [sdk]
 version = "0.17.2"
+toolchains = ["riscv64-zephyr-elf"]
 [python]
 version = "3.12"
-install-cmake-ninja = true
 packages = []
 "#
-        ),
+        )
+    };
+    fs::write(
+        sb.path().join("zem.lock"),
+        lock(&zem::home::keys::sha256_hex(&west_yml)),
     )
     .unwrap();
     sb.zem()
@@ -338,12 +421,20 @@ packages = []
         .assert()
         .success()
         .stdout(predicate::str::contains(format!(
-            "workspaces{}zephyr-02f236e120601",
+            "workspaces{}ws-",
             std::path::MAIN_SEPARATOR
         )))
-        .stdout(predicate::str::contains("zem.lock (02f236e12060)"));
+        .stdout(predicate::str::contains("zem.lock (1 projects)"));
 
-    fs::write(sb.path().join("zem.lock"), "version = 2\n").unwrap();
+    // A lock made from another west.yml pins nothing.
+    fs::write(sb.path().join("zem.lock"), lock(&"0".repeat(64))).unwrap();
+    sb.zem()
+        .args(["sync", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("decided once sync pins"));
+
+    fs::write(sb.path().join("zem.lock"), "version = 1\n").unwrap();
     sb.zem()
         .args(["sync", "--dry-run"])
         .assert()
@@ -376,7 +467,7 @@ mod synced {
     /// Fake stores in ZEM_HOME and a `.zem/state.json` matching the current zem.toml.
     pub fn write_state(sb: &Sandbox) {
         let home = fs::canonicalize(sb.zem_home.path()).unwrap();
-        let ws = home.join("workspaces/zephyr-v4.2.0-test");
+        let ws = home.join("workspaces/ws-test");
         let venv = home.join("venvs/py3.12-test");
         let sdk = home.join("sdk/zephyr-sdk-0.17.2");
         for dir in [
@@ -404,11 +495,12 @@ mod synced {
         .unwrap();
         fs::set_permissions(&west, fs::Permissions::from_mode(0o755)).unwrap();
 
-        let config = fs::read(sb.path().join("zem.toml")).unwrap();
+        let config = fs::read_to_string(sb.path().join("zem.toml")).unwrap();
+        let manifest = fs::read_to_string(sb.path().join("west.yml")).unwrap();
         let state = serde_json::json!({
-            "schema": 1,
+            "schema": 2,
             "zem_version": "test",
-            "config_hash": zem::home::keys::sha256_hex(&config),
+            "config_hash": zem::config::content_hash(&config, &manifest),
             "zem_home": home,
             "target": {
                 "board": "esp32c3_devkitm",
@@ -416,7 +508,7 @@ mod synced {
                 "arch": "riscv",
                 "toolchains": ["riscv64-zephyr-elf"]
             },
-            "workspace": { "key": "zephyr-v4.2.0-test", "path": ws },
+            "workspace": { "key": "ws-test", "path": ws },
             "zephyr_base": ws.join("zephyr"),
             "modules": { "hal_espressif": ws.join("modules/hal/espressif") },
             "venv": { "key": "py3.12-test", "path": venv },
@@ -463,8 +555,15 @@ mod synced {
         );
         let text = fs::read_to_string(&west_config).unwrap();
         assert!(text.contains("board = esp32c3_devkitm\n"), "{text}");
+        assert!(!text.contains("project-filter"), "{text}");
         assert!(
-            text.contains("project-filter = -.*,+zephyr,+hal_espressif\n"),
+            text.contains(&format!(
+                "base = {}\n",
+                fs::canonicalize(sb.zem_home.path())
+                    .unwrap()
+                    .join("workspaces/ws-test/zephyr")
+                    .display()
+            )),
             "{text}"
         );
         assert!(
@@ -629,15 +728,18 @@ mod synced {
     fn stale_config_requires_sync() {
         let sb = Sandbox::new();
         setup(&sb);
-        let path = sb.path().join("zem.toml");
-        let text = fs::read_to_string(&path).unwrap() + "\n# edited\n";
-        fs::write(&path, text).unwrap();
-        sb.zem()
-            .args(["west", "build"])
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains("zem.toml changed"))
-            .stderr(predicate::str::contains("zem sync"));
+        for file in ["zem.toml", "west.yml"] {
+            let path = sb.path().join(file);
+            let original = fs::read_to_string(&path).unwrap();
+            fs::write(&path, format!("{original}\n# edited\n")).unwrap();
+            sb.zem()
+                .args(["west", "build"])
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("zem.toml or west.yml changed"))
+                .stderr(predicate::str::contains("zem sync"));
+            fs::write(&path, original).unwrap();
+        }
     }
 }
 

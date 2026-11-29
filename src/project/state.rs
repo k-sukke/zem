@@ -9,11 +9,11 @@ use crate::config::RelPath;
 use crate::error::{Result, ZemError};
 use crate::fsutil;
 
-pub const STATE_SCHEMA: u32 = 1;
+pub const STATE_SCHEMA: u32 = 2;
 pub const STATE_FILE: &str = "state.json";
 
 /// What the last successful `zem sync` resolved. `west`/`run`/`env` read this instead of
-/// re-resolving, and compare `config_hash` to detect a stale sync.
+/// re-resolving, and compare `config_hash` (zem.toml and west.yml) to detect a stale sync.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectState {
     pub schema: u32,
@@ -22,8 +22,12 @@ pub struct ProjectState {
     pub zem_home: PathBuf,
     pub target: TargetState,
     pub workspace: StoreRef,
+    /// The workspace `workspace` was derived from when zem.lock pins imported projects to
+    /// other commits. Sync reads its frozen manifest, so it stays in use too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_workspace: Option<StoreRef>,
     pub zephyr_base: PathBuf,
-    /// Modules this project builds with (not the whole shared workspace).
+    /// Every project of the resolved manifest but zephyr, by west project name.
     pub modules: BTreeMap<String, PathBuf>,
     pub venv: StoreRef,
     pub sdk: StoreRef,
@@ -135,6 +139,7 @@ mod tests {
                 key: "zephyr-v4.2.0-x".into(),
                 path: "/zh/workspaces/zephyr-v4.2.0-x".into(),
             },
+            base_workspace: None,
             zephyr_base: "/zh/workspaces/zephyr-v4.2.0-x/zephyr".into(),
             modules: BTreeMap::from([(
                 "hal_espressif".into(),

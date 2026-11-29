@@ -1,0 +1,17 @@
+---
+source: src/manifest/template.rs
+expression: text
+---
+# Sources of this project: Zephyr and the modules it imports. Run `zem sync` after editing.
+manifest:
+  remotes:
+    - name: zephyrproject-rtos
+      url-base: https://github.com/zephyrproject-rtos
+  projects:
+    - name: zephyr
+      remote: zephyrproject-rtos
+      revision: v4.2.0
+      import:
+        # Modules of Zephyr's own west.yml to fetch.
+        name-allowlist:
+          - hal_espressif

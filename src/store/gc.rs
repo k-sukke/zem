@@ -114,6 +114,9 @@ fn references(home: &ZemHome, registry: &Registry) -> (References, Vec<PathBuf>,
         match state {
             Some(state) => {
                 add(&mut refs.workspaces, &state.workspace.key);
+                if let Some(base) = &state.base_workspace {
+                    add(&mut refs.workspaces, &base.key);
+                }
                 add(&mut refs.venvs, &state.venv.key);
                 add(&mut refs.sdks, &state.sdk.key);
                 for tc in &state.target.toolchains {
@@ -125,6 +128,9 @@ fn references(home: &ZemHome, registry: &Registry) -> (References, Vec<PathBuf>,
             }
             None => {
                 add(&mut refs.workspaces, &entry.workspace);
+                if let Some(base) = &entry.base_workspace {
+                    add(&mut refs.workspaces, base);
+                }
                 add(&mut refs.venvs, &entry.venv);
                 add(&mut refs.sdks, &entry.sdk);
                 refs.whole_sdks.insert(entry.sdk.clone());
@@ -473,6 +479,7 @@ mod tests {
                 board_roots: Vec::new(),
             },
             workspace: store("ws-a"),
+            base_workspace: None,
             zephyr_base: PathBuf::new(),
             modules: BTreeMap::new(),
             venv: store("py-a"),
@@ -485,6 +492,7 @@ mod tests {
             &root,
             ProjectEntry {
                 workspace: "ws-a".into(),
+                base_workspace: None,
                 venv: "py-a".into(),
                 sdk: "0.17.2".into(),
                 last_sync: 0,
@@ -543,6 +551,40 @@ mod tests {
         assert_eq!(subdirs(&f.home.trash_dir()), []);
         assert_eq!(registry::load(&f.home).unwrap().projects.len(), 1);
         assert!(collect(&f.home, false).unwrap().removed.is_empty());
+    }
+
+    #[test]
+    fn gc_keeps_the_base_of_a_derived_workspace() {
+        let f = fixture();
+        let a = project(&f, "a", "riscv64-zephyr-elf");
+        let path = a.join(PROJECT_STATE_DIR).join(STATE_FILE);
+        let mut state: ProjectState = fsutil::read_json(&path).unwrap().unwrap();
+        state.base_workspace = Some(StoreRef {
+            key: "ws-old".into(),
+            path: PathBuf::new(),
+        });
+        fsutil::write_json(&path, &state).unwrap();
+        let removed = collect(&f.home, false).unwrap().removed;
+        assert!(
+            !names(&removed).contains(&"ws-old"),
+            "{:?}",
+            names(&removed)
+        );
+        assert!(f.home.root().join("workspaces/ws-old").is_dir());
+
+        // Without a readable state.json, the registry says the same.
+        fs::remove_file(&path).unwrap();
+        let mut registry = registry::load(&f.home).unwrap();
+        for entry in registry.projects.values_mut() {
+            entry.base_workspace = Some("ws-old".into());
+        }
+        fsutil::write_json(&f.home.registry_path(), &registry).unwrap();
+        let removed = collect(&f.home, false).unwrap().removed;
+        assert!(
+            !names(&removed).contains(&"ws-old"),
+            "{:?}",
+            names(&removed)
+        );
     }
 
     #[test]

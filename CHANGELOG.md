@@ -2,6 +2,30 @@
 
 Releases before 0.3.0 are listed on the [GitHub releases page](https://github.com/k-sukke/zem/releases).
 
+## Unreleased
+
+### Changed
+
+- **zem uses the project's own `west.yml`.** Sources (Zephyr, modules, private repositories, forks, a company
+  manifest to import) are listed in `west.yml` at the project root, which zem never edits; `zem.toml` keeps only
+  what west.yml cannot say. Old `zem.toml`, `zem.lock` and `.zem/state.json` files are not read: recreate
+  `zem.toml` with `zem init --force` and run `zem sync`.
+  - `zem.toml` drops `schema`, `[project]`, `[zephyr]`, `[modules]`, `[target].arch` and `[target].board_roots`.
+    `[blobs].accept_licenses` becomes `[blobs].accept`, a list of the modules whose blob licenses you accept (only
+    their blobs are fetched); `--accept-blob-licenses` is gone. `[python].install_cmake_ninja` becomes
+    `build_tools = "venv" | "host"`, and `extra_requirements` becomes `requirements`, a list of requirements files.
+    `[sdk].toolchains` adds toolchains to the board's.
+  - `zem init` writes a minimal `west.yml` importing only the modules the board needs, found in Zephyr's board
+    metadata (`--offline` skips that), and keeps an existing `west.yml`. `--feature` is gone.
+  - `zem sync` no longer adds the board's HAL; it warns when west.yml lacks it.
+  - Branches and tags are pinned to commits, and each pinned manifest gets its own workspace under
+    `~/.zem/workspaces/ws-<hash>`, frozen once fetched. Projects share a workspace only when their manifests are the
+    same; `manifest.project-filter` is no longer used.
+  - `zem.lock` (version 2) records west.yml's sha256 and the URL and commit of every resolved project, and the
+    SDK toolchains. `zem sync --locked` requires west.yml to resolve exactly to it.
+  - `zem west` / `run` / `shell` / `env` also ask for a sync when `west.yml` changed.
+  - The shared west venv installs west 1.4 or later.
+
 ## 0.3.4
 
 ### Changed

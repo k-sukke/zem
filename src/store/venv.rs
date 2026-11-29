@@ -3,8 +3,8 @@
 //! There are two kinds of venv:
 //! - the shared west venv under `tools/west`, holding only `west`. It runs `west` before a
 //!   Zephyr workspace exists and during workspace updates;
-//! - project venvs under `venvs/`, one per workspace, Python version, extra requirements and
-//!   build-tool setting. They are built after the workspace, since Zephyr's requirements live
+//! - project venvs under `venvs/`, one per workspace, Python version, build-tool setting and
+//!   the project's own requirements files. They are built after the workspace, since Zephyr's requirements live
 //!   in it.
 //!
 //! A venv is published by writing its marker last. A directory without a usable marker is not
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{gc, lock, read_marker, write_marker};
-use crate::config::Python;
+use crate::config::{BuildTools, Python};
 use crate::env::EnvBuilder;
 use crate::error::{Result, ZemError};
 use crate::fsutil;
@@ -68,20 +68,19 @@ pub fn west_bin(dir: &Path) -> PathBuf {
     platform::venv_bin_dir(dir).join(platform::exe_name("west"))
 }
 
+/// `west manifest --freeze --active-only` needs west 1.4.
+const WEST_REQUIREMENT: &str = "west>=1.4";
+
 fn west_key(python: &str) -> WestVenvKey {
-    WestVenvKey::new(python.trim(), &["west".to_string()])
+    WestVenvKey::new(python.trim(), &[WEST_REQUIREMENT.to_string()])
 }
 
-/// Packages a project venv gets on top of Zephyr's requirements.
+/// Packages a project venv gets on top of the requirements files.
 pub fn build_packages(cfg: &Python) -> Vec<String> {
-    let mut packages = Vec::new();
-    if cfg.install_cmake_ninja {
-        packages.extend(["cmake".to_string(), "ninja".to_string()]);
+    match cfg.build_tools {
+        BuildTools::Venv => vec!["cmake".to_string(), "ninja".to_string()],
+        BuildTools::Host => Vec::new(),
     }
-    packages.extend(crate::config::normalize_requirements(
-        &cfg.extra_requirements,
-    ));
-    packages
 }
 
 /// What every build needs. Venvs are always created by the managed uv, never a host tool.
@@ -181,7 +180,7 @@ pub fn ensure_west(builder: &Builder, python: &str) -> Result<Outcome> {
     builder.retire(&dir)?;
     builder.build(&dir, || {
         builder.create(python, &dir)?;
-        builder.install(&dir, &[], None, &["west".to_string()])?;
+        builder.install(&dir, &[], None, &[WEST_REQUIREMENT.to_string()])?;
         let packages = builder.freeze(&dir)?;
         write_marker(
             &dir,
@@ -227,7 +226,7 @@ pub fn select_project(home: &ZemHome, plain: &str, pinned: Option<&[String]>) ->
 }
 
 /// Make sure the selected project venv holds Zephyr's requirements, the build packages and
-/// `[python].extra_requirements`. `pinned` is the frozen package set from `zem.lock` with the
+/// `extra` (the project's and its modules' requirements files). `pinned` is the frozen package set from `zem.lock` with the
 /// constraints file that enforces it. `verify` sees the frozen packages before the venv is
 /// published, so a venv that fails verification is never reused.
 pub fn ensure_project(
@@ -235,10 +234,15 @@ pub fn ensure_project(
     cfg: &Python,
     selected: &Selected,
     zephyr_base: &Path,
+    extra: &[PathBuf],
     pinned: Option<(&[String], &Path)>,
     verify: impl FnOnce(&[String]) -> Result<()>,
 ) -> Result<(Outcome, Vec<String>)> {
-    let reqs: Vec<PathBuf> = REQUIREMENTS.iter().map(|r| zephyr_base.join(r)).collect();
+    let reqs: Vec<PathBuf> = REQUIREMENTS
+        .iter()
+        .map(|r| zephyr_base.join(r))
+        .chain(extra.iter().cloned())
+        .collect();
     let mut text = String::new();
     for req in &reqs {
         text.push_str(&std::fs::read_to_string(req).map_err(ZemError::io(req))?);
@@ -337,18 +341,11 @@ mod tests {
     }
 
     #[test]
-    fn build_packages_add_build_tools_then_extras() {
-        let mut cfg = Python {
-            extra_requirements: vec![
-                " ruff ".to_string(),
-                "pytest".to_string(),
-                "ruff".to_string(),
-            ],
-            ..Python::default()
-        };
-        assert_eq!(build_packages(&cfg), ["cmake", "ninja", "pytest", "ruff"]);
-        cfg.install_cmake_ninja = false;
-        assert_eq!(build_packages(&cfg), ["pytest", "ruff"]);
+    fn build_packages_follow_build_tools() {
+        let mut cfg = Python::default();
+        assert_eq!(build_packages(&cfg), ["cmake", "ninja"]);
+        cfg.build_tools = BuildTools::Host;
+        assert!(build_packages(&cfg).is_empty());
     }
 
     fn failed(tail: &str, advice: Option<&str>) -> ZemError {
@@ -378,26 +375,6 @@ mod tests {
         assert_eq!(
             advice(pin_hint(failed(offline, Some("full log: x")))).as_deref(),
             Some("full log: x")
-        );
-    }
-
-    #[test]
-    fn requirements_digest_ignores_extra_order_and_duplicates() {
-        let a = Python {
-            extra_requirements: vec!["ruff".to_string(), "pytest".to_string()],
-            ..Python::default()
-        };
-        let b = Python {
-            extra_requirements: vec![
-                " pytest ".to_string(),
-                "ruff".to_string(),
-                "pytest".to_string(),
-            ],
-            ..Python::default()
-        };
-        assert_eq!(
-            requirements_digest("PyYAML\n", &build_packages(&a)),
-            requirements_digest("PyYAML\n", &build_packages(&b))
         );
     }
 

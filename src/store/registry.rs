@@ -29,6 +29,9 @@ impl Default for Registry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectEntry {
     pub workspace: String,
+    /// See `ProjectState::base_workspace`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_workspace: Option<String>,
     pub venv: String,
     pub sdk: String,
     pub last_sync: u64,
@@ -77,6 +80,7 @@ mod tests {
     fn entry(ws: &str) -> ProjectEntry {
         ProjectEntry {
             workspace: ws.into(),
+            base_workspace: None,
             venv: "py3.12-x".into(),
             sdk: "0.17.2".into(),
             last_sync: 1,
