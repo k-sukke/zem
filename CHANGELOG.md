@@ -2,7 +2,7 @@
 
 Releases before 0.3.0 are listed on the [GitHub releases page](https://github.com/k-sukke/zem/releases).
 
-## Unreleased
+## 0.3.2
 
 ### Added
 
