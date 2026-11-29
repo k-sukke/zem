@@ -6,14 +6,13 @@ Releases before 0.3.0 are listed on the [GitHub releases page](https://github.co
 
 ### Changed
 
-- **Workspaces share project checkouts** (macOS and Linux). Each project at each commit is kept once in
+- **Workspaces share project checkouts.** Each project at each commit is kept once in
   `~/.zem/checkouts/`; a workspace's project directories are copies of it that share its disk (APFS clones on
-  macOS, hard links on Linux), so manifests that differ only in a few modules no longer each hold a full Zephyr,
+  macOS, hard links on Linux and Windows), so manifests that differ only in a few modules no longer each hold a full Zephyr,
   and a new manifest is filled from those checkouts before west fetches the rest. `zem cache list` / `gc` show and remove
   checkouts, and count a workspace's copies as the checkouts'. Blobs fetched into a copy are added to its checkout,
   so a new workspace with the same HAL commit does not download them again (sync shows "checked … (already
-  present)"). `zem doctor` warns when copies in the project's workspace were changed. Windows keeps full copies for
-  now.
+  present)"). `zem doctor` warns when copies in the project's workspace were changed.
 
 - **zem uses the project's own `west.yml`.** Sources (Zephyr, modules, private repositories, forks, a company
   manifest to import) are listed in `west.yml` at the project root, which zem never edits; `zem.toml` keeps only

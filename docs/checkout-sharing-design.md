@@ -1,7 +1,7 @@
 # プロジェクト単位でチェックアウトを共有する設計
 
 > 状態: **方向は承認済み（2026-11-29）。blob は案 A（共有）**。ただし実装中に、ディレクトリのシンボリックリンクでは動かないことが分かった（§3.3）。
-> **ハードリンクで作る複製に切り替える案（§9）を承認済み。共有するファイルは読み取り専用にしない（ユーザーの判断: シンプルさを優先、HAL や Zephyr はふつういじらない）。§9.3 のステップ 1〜3 を実装済み（§9.4〜§9.7）**。v0.4.0 のリリースとの順序は未定
+> **ハードリンクで作る複製に切り替える案（§9）を承認済み。共有するファイルは読み取り専用にしない（ユーザーの判断: シンプルさを優先、HAL や Zephyr はふつういじらない）。§9.3 のステップ 1〜4 を実装済み（§9.4〜§9.8）**。v0.4.0 のリリースとの順序は未定
 > 作成: 2026-11-29。前提: [west-yml-design.md](west-yml-design.md)（v0.4 系、main にマージ済み・未リリース）
 > 対象: west-yml-design.md §4 の懸念 1（ディスク使用量）
 
@@ -294,3 +294,17 @@ workspace の中のプロジェクトを、リンクではなく**実体のデ�
   - `[blobs].accept` にないプロジェクトでも、ほかのプロジェクトが取得した blob は workspace に入り、ビルドで使われる。そのときの sync の警告は「workspace にあり、ビルドで使われる。ライセンスを確かめて accept に足す」にした（README にも明記）。
   - 残した点: blob がそろっていても、west がハッシュの合わないものを取り直すことはある。そのときも表示は `checked … (already present)` のまま（ログには west の取得が出る）。
 - **実機の結果**（XIAO ESP32C3）: 既存の workspace の sync で、取得済みの blob（80 ファイル、35 MB）が hal_espressif のチェックアウトに入った。そのあと、まだない組み合わせ（hal_espressif と littlefs だけ）の west.yml では、workspace が 8.1 秒、blob の段が **1.4 秒**（これまでは約 50 秒）、sync 全体で 12.5 秒だった。ビルドと書き込みのあと、自分のメッセージ（`Hello from p21!`）で起動した。レビューの修正のあと、別の組み合わせ（segger を足したもの）でも、workspace 9.1 秒、blob 0.8 秒で、`Hello from p22!` で起動した。
+
+### 9.8 ステップ 4（Windows）
+
+- **Windows でも共有する**: NTFS のハードリンクは管理者権限も開発者モードも要らないので、Linux と同じ作り方（clone なし、ハードリンク）にした。ReFS のブロッククローン（Dev Drive）は使わない。
+- **ディレクトリへのシンボリックリンク**: Windows では、ファイルへのリンクとディレクトリへのリンクを作り分ける必要がある。複製するときは、リンク先がディレクトリなら `symlink_dir` で作る（Unix では区別しない）。git for Windows はふつう `core.symlinks=false` なので、リポジトリのシンボリックリンクはふつうのファイルになり、ここは通らない。作れない場合（権限がない場合）は、そのプロジェクトは複製せずに取得する。
+- **テスト**: 安定版の Rust では、Windows のファイルの識別子（file index）が取れない。そのため、inode を比べるテストは、識別子の分かる OS でだけ比べる。共有とgc のテストはそのまま Windows でも走る（CI の windows-latest と、VM で確認）。
+- **§9.4 の読み取り専用の懸念**: 読み取り専用はやめたので（§9.5）、当てはまらない。git の objects はもとから読み取り専用だが、これは共有の前から同じで、gc で消せることを VM で確かめた。
+- **実機の結果**（Windows 11 Arm の VM、x64 のバイナリを MinGW でクロスビルド、XIAO ESP32C3 を USB で渡す）:
+  - 空の `ZEM_HOME` から w1（hal_espressif、littlefs、mbedtls）: sync 284 秒（Python、Zephyr、SDK の取得を含む）。4 つのプロジェクトが共有チェックアウトに入った。workspace の鍵は macOS と同じ。
+  - w2（hal_espressif、littlefs）: 何も取得せず、workspace が 24.4 秒、blob の段が 5.0 秒（`checked hal_espressif (already present)`）、sync 全体で 34.4 秒。
+  - `fsutil hardlink list` で、`zephyr\kernel\sched.c` が共有チェックアウトと 2 つの workspace の 3 か所から同じファイルになっていることを確かめた。`git status` はクリーン。
+  - w2 をビルドして書き込み、`Hello from w2!` で起動した。
+  - w1 を消して `zem cache gc` すると、その workspace と、そこでしか使っていない mbedtls のチェックアウトだけが消えた。w2 はそのあとも sync とビルドができた。
+- **ユニットテスト**: VM で、共有と gc のテスト 22 件が通った。全体では 203 件が通り、2 件（insta のスナップショット）は VM にスナップショットのファイルがないために落ちた（CI の windows-latest では通る）。
