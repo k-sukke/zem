@@ -1,6 +1,6 @@
 //! Raspberry Pi RP2040 / RP2350 (Cortex-M).
 
-use super::{KnownBoard, PathMarker, SocInfo, UsbId, VendorProfile, board, soc};
+use super::{KnownBoard, SocInfo, UsbId, VendorProfile, board, soc};
 use crate::board::Arch;
 
 pub const PROFILE: VendorProfile = VendorProfile {
@@ -15,10 +15,10 @@ pub const PROFILE: VendorProfile = VendorProfile {
     env_prefixes: &["PICO_"],
     env_vars: &[],
     notable_env_vars: &["PICO_SDK_PATH", "PICO_TOOLCHAIN_PATH"],
-    path_markers: &[
-        PathMarker::Exact(".pico-sdk"),
-        PathMarker::Prefix("pico-sdk"),
-    ],
+    // Not `~/.pico-sdk`: the VS Code extension keeps OpenOCD and picotool there, which flash
+    // Raspberry Pi boards. Zephyr builds with its own SDK, so the extension's toolchain on PATH
+    // does not get in the way.
+    path_markers: &[],
     usb_ids: &[
         // Only serial ports are named, so BOOTSEL mode (mass storage, no serial) is not listed.
         UsbId::exact(0x2e8a, 0x000c, "Raspberry Pi Debug Probe"),

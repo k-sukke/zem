@@ -36,7 +36,16 @@ pub fn collect(cwd: &Path) -> Report {
             ("Build tools", build_tool_checks(install_cmake_ninja)),
             ("Environment", environment_checks()),
             ("Project", project_checks(project)),
+            ("Flash", flash_checks(cwd)),
         ],
+    }
+}
+
+/// Runners of the synced project's last build; nothing before a project is synced.
+fn flash_checks(cwd: &Path) -> Vec<Check> {
+    match crate::session::Session::load(cwd) {
+        Ok(session) => super::flash::checks(&session.build_dir(), &session.env()),
+        Err(_) => Vec::new(),
     }
 }
 

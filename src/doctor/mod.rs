@@ -1,4 +1,5 @@
 mod checks;
+mod flash;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -69,7 +70,7 @@ impl Report {
 
     pub fn render(&self) -> String {
         let mut out = String::new();
-        for (name, checks) in &self.sections {
+        for (name, checks) in self.sections.iter().filter(|(_, c)| !c.is_empty()) {
             let _ = writeln!(out, "{}", style(name).bold());
             for check in checks {
                 let symbol = match check.status {

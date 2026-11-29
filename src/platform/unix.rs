@@ -122,6 +122,27 @@ pub fn install_hint(os: Os, tool: &str) -> Option<InstallHint> {
     }
 }
 
+pub fn vendor_tool_dirs() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut dirs = vec![
+        PathBuf::from("/Applications/SEGGER/JLink"),
+        PathBuf::from("/opt/SEGGER/JLink"),
+        PathBuf::from(
+            "/Applications/STMicroelectronics/STM32Cube/STM32CubeProgrammer/STM32CubeProgrammer.app/Contents/MacOs/bin",
+        ),
+    ];
+    if let Some(home) = home {
+        dirs.push(home.join("STMicroelectronics/STM32Cube/STM32CubeProgrammer/bin"));
+    }
+    dirs
+}
+
+#[cfg(test)]
+pub fn make_executable(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+}
+
 #[cfg(test)]
 pub fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)

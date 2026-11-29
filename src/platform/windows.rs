@@ -29,6 +29,8 @@ pub const STRICT_ENV_ALLOWLIST: &[&str] = &[
     "PROGRAMDATA",
     "PROGRAMFILES",
     "PROGRAMFILES(X86)",
+    // 64-bit Program Files even from 32-bit processes; west's stm32cubeprogrammer runner reads it.
+    "PROGRAMW6432",
     "NUMBER_OF_PROCESSORS",
     "PROCESSOR_ARCHITECTURE",
     "HTTP_PROXY",
@@ -119,6 +121,28 @@ pub fn install_hint(_os: Os, tool: &str) -> Option<InstallHint> {
         "dtc" => hint("choco install dtc-msys2", None),
         _ => None,
     }
+}
+
+pub fn vendor_tool_dirs() -> Vec<PathBuf> {
+    ["PROGRAMFILES", "PROGRAMFILES(X86)"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .flat_map(|pf| {
+            [
+                pf.join("SEGGER").join("JLink*"),
+                pf.join("STMicroelectronics")
+                    .join("STM32Cube")
+                    .join("STM32CubeProgrammer")
+                    .join("bin"),
+            ]
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub fn make_executable(_path: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]

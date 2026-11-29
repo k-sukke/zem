@@ -141,6 +141,40 @@ pub fn to_cmake_path(p: &Path) -> String {
     imp::to_cmake_path(p)
 }
 
+/// Default install directories of vendor flash tools that west's runners also look in
+/// without PATH (SEGGER J-Link, STM32CubeProgrammer). Only directories that exist.
+pub fn vendor_tool_dirs() -> Vec<PathBuf> {
+    imp::vendor_tool_dirs()
+        .into_iter()
+        .flat_map(|dir| match dir.file_name().and_then(|n| n.to_str()) {
+            // `JLink*`: versioned directories (`JLink_V794`) next to each other.
+            Some(name) if name.ends_with('*') => {
+                let prefix = name.trim_end_matches('*').to_string();
+                dir.parent()
+                    .and_then(|parent| std::fs::read_dir(parent).ok())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with(&prefix))
+                    })
+                    .collect::<Vec<_>>()
+            }
+            _ => vec![dir],
+        })
+        .filter(|dir| dir.is_dir())
+        .collect()
+}
+
+/// Mark a file executable (a no-op on Windows, where the extension decides).
+#[cfg(test)]
+pub fn make_executable(path: &Path) -> io::Result<()> {
+    imp::make_executable(path)
+}
+
 /// Create a directory symlink. On Windows this needs Developer Mode or admin rights.
 #[cfg(test)]
 pub fn symlink_dir(target: &Path, link: &Path) -> io::Result<()> {

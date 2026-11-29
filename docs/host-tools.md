@@ -43,7 +43,7 @@ uv や Zephyr SDK と同じく `~/.zem/tools` に取得して管理できる。
 | probe-rs | GitHub リリース | MIT / Apache-2.0 | Zephyr にランナーがある |
 | Zephyr SDK のホストツール | Zephyr SDK | 各ツールのライセンス | Linux 版しかない（OpenOCD などを含む）。macOS と Windows は個別の配布に頼る |
 
-従来のやり方（パッケージマネージャや公式インストーラ）より一歩踏み込むので、最初は §4 の doctor による検出と案内だけにする。
+従来のやり方（パッケージマネージャや公式インストーラ）より一歩踏み込むので、doctor による検出と入手先の案内だけにする（ユーザー合意、2026-11-29）。
 取得まで行うのは、利用者の要望が出てからにする。
 
 ## 3. zem では整備できない（検出と案内だけ）
@@ -65,8 +65,25 @@ uv や Zephyr SDK と同じく `~/.zem/tools` に取得して管理できる。
 
 ## 4. 今後の作業
 
-1. **doctor に Flash の項目を足す**: ビルドの `runners.yaml`（ボードの `board.cmake` が挙げるランナーと既定のランナー）を読み、
+1. **doctor に Flash の項目を足す**（済み）: ビルドの `runners.yaml`（ボードの `board.cmake` が挙げるランナーと既定のランナー）を読み、
    必要なホストツールが見つかるかを示す。見つからなければ、§2・§3 の入手先と、`-r uf2` のように追加のツールが要らないランナーを案内する。
-2. **strict モードでもツールを通す**: J-Link などのインストール先が strict モードで PATH から外れないようにする（`docs/multi-mcu-progress.md` §6 の 9-5）。
-3. **§2 のツールの取得**: 要望が出てから検討する。
+2. **strict モードでもツールを通す**（済み）: strict モードは PATH を残すので、J-Link などは PATH にあればそのまま使える。
+   足りなかったのは次の 2 点で、どちらも直した（`docs/multi-mcu-progress.md` §6 の 9-5）。
+   - ランナーが読む設定用の変数（`ESPTOOL_PORT`・`PYOCD_DAPARG`・`BMP_GDB_SERIAL`・`T32_DIR`）
+   - Windows の `PROGRAMW6432`（stm32cubeprogrammer ランナーが既定のインストール先を探すのに使い、ないと KeyError で落ちる）
+
+   また、Raspberry Pi の `~/.pico-sdk` を PATH から除くのをやめた。VS Code 拡張が OpenOCD と picotool をそこに置くため。
+3. **§2 のツールの取得**: 要望が出てから検討する。それまでは doctor の入手先の案内だけにする。
+
+### doctor の Flash の項目
+
+ビルド後の `build/zephyr/runners.yaml` から、ボードのランナーと既定のランナーを読む。ランナーごとに、zem の環境の PATH と、
+ベンダーの既定のインストール先（SEGGER J-Link、STM32CubeProgrammer）でツールを探す。
+
+- 既定のランナーのツールが見つからない場合: 警告にする。
+- ほかのランナーの場合: 情報として入手先を示すだけにする（`-r` で選ぶもののため）。
+- zem が知らないランナーの場合: 「確認していない」と表示する。
+
+J-Link は、PATH では `JLinkExe` だけを探す。`JLink` は SEGGER のインストール先でだけ探す。
+JDK にも同じ名前の `jlink` があり、macOS の大文字・小文字を区別しないファイルシステムではそちらに一致してしまうため。
 4. **README** に、ランナーの切り替え（`west flash -r`）、`west rtt`（`segger` と `rtt-console` が必要）、snippet によるコンソールの切り替えを載せる（済み）。

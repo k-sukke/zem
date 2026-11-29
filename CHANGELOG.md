@@ -2,6 +2,20 @@
 
 Releases before 0.3.0 are listed on the [GitHub releases page](https://github.com/k-sukke/zem/releases).
 
+## Unreleased
+
+### Added
+
+- `zem doctor` has a **Flash** section after a build: the board's flash runners from `runners.yaml`, whether each
+  one's host tool is found (on PATH or in the vendor's default install directory), and where to get missing ones.
+  A missing tool for the default runner is a warning.
+
+### Fixed
+
+- Strict isolation keeps the variables west's runners read (`ESPTOOL_PORT`, `PYOCD_DAPARG`, `BMP_GDB_SERIAL`,
+  `T32_DIR`) and, on Windows, `PROGRAMW6432` (the stm32cubeprogrammer runner failed without it).
+- `~/.pico-sdk` is no longer removed from PATH: the Raspberry Pi VS Code extension keeps OpenOCD and picotool there.
+
 ## 0.3.2
 
 ### Added
