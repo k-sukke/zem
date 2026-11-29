@@ -194,6 +194,12 @@ pub fn copy_symlink(target: &Path, link: &Path, to_dir: bool) -> io::Result<()> 
     imp::copy_symlink(target, link, to_dir)
 }
 
+/// Whether the symlink at `path` (of type `kind`) points at a directory: on Windows, the
+/// kind of link it is (it may dangle where it is copied from), elsewhere its target.
+pub fn is_dir_symlink(kind: &std::fs::FileType, path: &Path) -> bool {
+    imp::is_dir_symlink(kind, path)
+}
+
 /// Identity of a file on disk, the same for all of its hard links (`None` where unknown: on
 /// Windows, stable Rust does not expose the file index).
 pub fn metadata_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {

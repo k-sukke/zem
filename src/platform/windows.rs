@@ -179,6 +179,10 @@ pub fn clone_tree(_src: &Path, _dst: &Path) -> bool {
     false
 }
 
+pub fn is_dir_symlink(kind: &std::fs::FileType, _path: &Path) -> bool {
+    std::os::windows::fs::FileTypeExt::is_symlink_dir(kind)
+}
+
 pub fn copy_symlink(target: &Path, link: &Path, to_dir: bool) -> std::io::Result<()> {
     if to_dir {
         std::os::windows::fs::symlink_dir(target, link)

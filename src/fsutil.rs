@@ -45,6 +45,22 @@ pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
     }
 }
 
+/// Rename `from` to `to`, retrying a few times: on Windows, renaming a directory fails while
+/// another process (an antivirus scan, the indexer) has a file in it open.
+pub fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut attempt = 0;
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(_) if attempt + 1 < PERSIST_ATTEMPTS => {
+                thread::sleep(Duration::from_millis(50 << attempt));
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)

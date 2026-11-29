@@ -130,7 +130,7 @@ pub fn link_tree(src: &Path, dst: &Path) -> Result<usize> {
                 pending.push(rel);
             } else if kind.is_symlink() {
                 let target = fs::read_link(&s).map_err(ZemError::io(&s))?;
-                let to_dir = fs::metadata(&s).is_ok_and(|m| m.is_dir());
+                let to_dir = crate::platform::is_dir_symlink(&kind, &s);
                 crate::platform::copy_symlink(&target, &d, to_dir).map_err(ZemError::io(&d))?;
             } else if per_workspace(&rel) {
                 fs::copy(&s, &d).map_err(ZemError::io(&d))?;
@@ -195,12 +195,20 @@ fn share_project(
         if let Err(e) = copy_tree(&dest, &copy) {
             return Ok(Err(e.to_string()));
         }
-        if let Err(e) = fs::rename(at, &old) {
+        if let Err(e) = fsutil::rename_retrying(at, &old) {
             return Ok(Err(e.to_string()));
         }
-        if let Err(e) = fs::rename(&copy, at) {
-            let _ = fs::rename(&old, at);
-            return Err(ZemError::io(at)(e));
+        if let Err(e) = fsutil::rename_retrying(&copy, at) {
+            if fsutil::rename_retrying(&old, at).is_err() {
+                // Keep the workspace's own checkout rather than drop it with the staging
+                // directory; the next sync fetches the project again either way.
+                let kept = staged.keep().join("old");
+                return Err(ZemError::io(at)(std::io::Error::other(format!(
+                    "{e}; its checkout was left at {}",
+                    kept.display()
+                ))));
+            }
+            return Ok(Err(e.to_string()));
         }
         return Ok(Ok(Shared::Reused));
     }
@@ -215,7 +223,7 @@ fn share_project(
         if dest.exists() {
             super::gc::discard(home, &dest)?;
         }
-        fs::rename(&copy, &dest).map_err(ZemError::io(&dest))
+        fsutil::rename_retrying(&copy, &dest).map_err(ZemError::io(&dest))
     })();
     Ok(result.map(|()| Shared::Stored).map_err(|e| e.to_string()))
 }
@@ -271,7 +279,7 @@ pub fn prelink(
             if let Some(parent) = at.parent() {
                 fsutil::create_dir_all(parent)?;
             }
-            fs::rename(&copy, &at).map_err(ZemError::io(&at))
+            fsutil::rename_retrying(&copy, &at).map_err(ZemError::io(&at))
         })();
         match result {
             Ok(()) => {

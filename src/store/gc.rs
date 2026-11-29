@@ -381,6 +381,9 @@ pub struct GcReport {
     pub removed: Vec<Store>,
     /// Unused stores another zem process is currently writing to.
     pub busy: Vec<Store>,
+    /// Stores that could not be removed (on Windows, a file open through another workspace's
+    /// hard link), with why. Left for the next gc.
+    pub failed: Vec<(Store, String)>,
     pub pruned: Vec<String>,
 }
 
@@ -444,7 +447,10 @@ pub fn collect(home: &ZemHome, dry_run: bool) -> Result<GcReport> {
             None => None,
         };
         if !dry_run {
-            discard(home, &store.path)?;
+            if let Err(e) = discard(home, &store.path) {
+                report.failed.push((store, e.to_string()));
+                continue;
+            }
             // The last commit of a repository takes the repository's directory with it.
             if store.kind == Kind::Checkout
                 && let Some(repo) = store.path.parent()
