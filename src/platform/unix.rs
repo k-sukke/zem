@@ -153,6 +153,28 @@ pub fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
 
 pub const SHARES_CHECKOUTS: bool = true;
 
+/// `clonefile(2)` of a whole directory: blocks are shared copy-on-write, files independent.
+#[cfg(target_os = "macos")]
+pub fn clone_tree(src: &Path, dst: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let (Ok(src), Ok(dst)) = (
+        std::ffi::CString::new(src.as_os_str().as_bytes()),
+        std::ffi::CString::new(dst.as_os_str().as_bytes()),
+    ) else {
+        return false;
+    };
+    /// `CLONE_NOFOLLOW` of <sys/clonefile.h>: do not follow a symlink at `src`.
+    const CLONE_NOFOLLOW: u32 = 0x0001;
+    // SAFETY: both are valid NUL-terminated paths for the duration of the call.
+    unsafe { libc::clonefile(src.as_ptr(), dst.as_ptr(), CLONE_NOFOLLOW) == 0 }
+}
+
+/// Linux file systems that clone (btrfs, XFS) do it per file; hard links are used instead.
+#[cfg(not(target_os = "macos"))]
+pub fn clone_tree(_src: &Path, _dst: &Path) -> bool {
+    false
+}
+
 pub fn symlink_file(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }

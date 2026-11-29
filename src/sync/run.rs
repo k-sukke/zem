@@ -19,7 +19,6 @@ use crate::manifest::{ZEPHYR_PROJECT, override_revisions};
 use crate::platform;
 use crate::process::Runner;
 use crate::project::{ProjectState, STATE_SCHEMA, StoreRef, TargetState};
-use crate::store::checkout;
 use crate::store::registry::{self, ProjectEntry};
 use crate::store::sdk::{self, SdkStore};
 use crate::store::uv::{self, UV_VERSION};
@@ -284,7 +283,9 @@ fn missing_board_modules(target: &ResolvedTarget, ws: &WorkspaceState) -> Vec<St
         .collect()
 }
 
+/// A workspace whose new projects are shared through `home`'s checkouts.
 fn workspace_store<'a>(
+    home: &'a ZemHome,
     dir: &'a Path,
     west: &'a Path,
     env: &'a EnvBuilder,
@@ -295,6 +296,7 @@ fn workspace_store<'a>(
         west,
         env,
         runner,
+        checkouts: Some(home),
     }
 }
 
@@ -389,27 +391,14 @@ fn run_steps(
 
     steps.begin("West workspace");
     let west = venv::west_bin(&plan.west_dir);
-    let store = |dir| workspace_store(dir, &west, &west_env, &runner);
+    let store = |dir| workspace_store(home, dir, &west, &west_env, &runner);
     let base_key = WorkspaceKey::new(&manifest.canonical(), &BTreeMap::new());
     let mut ws_locks: Vec<FileLock> = vec![stores::lock(
         home,
         &format!("workspace-{}", base_key.dir_name()),
     )?];
     let base_dir = home.workspace_dir(&base_key);
-    // A new workspace's projects are shared through `checkouts/`, so the same commit of a
-    // project is on disk once however many manifests use it.
-    let share = |dir: &Path| {
-        let dir = dir.to_path_buf();
-        let (west_env, runner) = (&west_env, &runner);
-        move |frozen: &str, ws: WorkspaceState| {
-            checkout::share(home, west_env, runner, &dir, frozen, ws)
-        }
-    };
-    let mut ws = store(&base_dir).ensure(
-        Source::Pinned(&manifest.to_yaml()),
-        opts.update,
-        share(&base_dir),
-    )?;
+    let mut ws = store(&base_dir).ensure(Source::Pinned(&manifest.to_yaml()), opts.update)?;
     let mut ws_note = if ws.created { "created" } else { "reused" };
     // Projects an import names at a branch were frozen when the workspace was created.
     // zem.lock may pin them elsewhere, and `--update` moves them to the branches' current
@@ -442,7 +431,7 @@ fn run_steps(
                 &format!("workspace-{}", ws_key.dir_name()),
             )?);
             ws_dir = home.workspace_dir(&ws_key);
-            ws = store(&ws_dir).ensure(Source::Frozen(&text), opts.update, share(&ws_dir))?;
+            ws = store(&ws_dir).ensure(Source::Frozen(&text), opts.update)?;
             ws_note = if ws.created {
                 "created (imported projects at other commits)"
             } else {
@@ -587,6 +576,7 @@ fn run_steps(
         west: &project_west,
         env: &blob_env,
         runner: &runner,
+        checkouts: None,
     }
     .ensure_blobs(&blob_modules, opts.update)?;
     // Shown by project name, as [blobs].accept lists them.

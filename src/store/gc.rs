@@ -191,7 +191,6 @@ fn leftover(name: String, path: PathBuf, lock: Option<String>) -> Store {
 
 fn scan(home: &ZemHome, refs: &References) -> Vec<Store> {
     let mut stores = Vec::new();
-    // Workspaces hard-link the shared checkouts' files: those count once, as the checkouts'.
     let checkouts: Vec<(String, String, PathBuf)> = subdirs(&home.checkouts_dir())
         .into_iter()
         .flat_map(|(repo, repo_path)| {
@@ -200,10 +199,6 @@ fn scan(home: &ZemHome, refs: &References) -> Vec<Store> {
                 .filter(|(commit, _)| !commit.starts_with(STAGING_PREFIX))
                 .map(move |(commit, path)| (repo.clone(), commit, path))
         })
-        .collect();
-    let shared: std::collections::HashSet<fsutil::FileId> = checkouts
-        .iter()
-        .flat_map(|(_, _, path)| fsutil::file_ids(path))
         .collect();
     for (kind, dir, map, prefix) in [
         (
@@ -215,9 +210,15 @@ fn scan(home: &ZemHome, refs: &References) -> Vec<Store> {
         (Kind::Venv, home.venvs_dir(), &refs.venvs, "venv"),
     ] {
         for (name, path) in subdirs(&dir) {
+            // A workspace's copies of shared checkouts are counted as the checkouts' (they
+            // share the checkouts' disk, as hard links or clones).
+            let copies: Vec<PathBuf> = super::checkout::linked(&path)
+                .into_keys()
+                .map(|rel| path.join(rel))
+                .collect();
             stores.push(Store {
                 kind,
-                size: fsutil::dir_size_except(&path, &shared),
+                size: fsutil::dir_size_skipping(&path, &copies),
                 users: users(map, &name),
                 lock: Some(format!("{prefix}-{name}")),
                 name,
@@ -291,7 +292,7 @@ fn scan(home: &ZemHome, refs: &References) -> Vec<Store> {
     // A checkout is used by the projects of the workspaces that link to it.
     let mut checkout_users: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
     for ws in stores.iter().filter(|s| s.kind == Kind::Workspace) {
-        for key in super::checkout::linked(&ws.path) {
+        for key in super::checkout::linked(&ws.path).into_values() {
             let users = checkout_users.entry(key).or_default();
             for user in &ws.users {
                 if !users.contains(user) {
@@ -645,13 +646,17 @@ mod tests {
             fs::write(checkouts.join(key).join("f"), "x").unwrap();
         }
         let link = |ws: &str, keys: &[&PathBuf]| {
-            let keys: BTreeSet<&PathBuf> = keys.iter().copied().collect();
+            let copies: BTreeMap<PathBuf, &PathBuf> = keys
+                .iter()
+                .enumerate()
+                .map(|(i, k)| (PathBuf::from(format!("p{i}")), *k))
+                .collect();
             fsutil::write_json(
                 &f.home
                     .workspaces_dir()
                     .join(ws)
                     .join(super::super::checkout::CHECKOUTS_FILE),
-                &keys,
+                &copies,
             )
             .unwrap();
         };
@@ -672,25 +677,29 @@ mod tests {
     }
 
     #[test]
-    fn hard_links_into_checkouts_count_once() {
-        if !crate::platform::shares_checkouts() {
-            return;
-        }
+    fn copies_of_checkouts_count_as_the_checkouts() {
         let f = fixture();
         project(&f, "a", "riscv64-zephyr-elf");
-        let checkout = f
-            .home
-            .checkouts_dir()
-            .join("zephyr-1a2b3c4d")
-            .join("a".repeat(40));
+        let key = Path::new("zephyr-1a2b3c4d").join("a".repeat(40));
+        let checkout = f.home.checkouts_dir().join(&key);
         fs::create_dir_all(&checkout).unwrap();
         fs::write(checkout.join("big"), vec![0u8; 1000]).unwrap();
         let ws = f.home.workspaces_dir().join("ws-a");
-        fs::hard_link(checkout.join("big"), ws.join("big")).unwrap();
+        fs::create_dir_all(ws.join("zephyr")).unwrap();
+        fs::write(ws.join("zephyr").join("big"), vec![0u8; 1000]).unwrap();
         fs::write(ws.join("own"), vec![0u8; 10]).unwrap();
+        fsutil::write_json(
+            &ws.join(super::super::checkout::CHECKOUTS_FILE),
+            &BTreeMap::from([(PathBuf::from("zephyr"), key)]),
+        )
+        .unwrap();
         let usage = usage(&f.home).unwrap();
         let size = |name: &str| usage.stores.iter().find(|s| s.name == name).unwrap().size;
-        assert_eq!(size("ws-a"), 10, "the linked file is the checkout's");
+        let record = fs::metadata(ws.join(super::super::checkout::CHECKOUTS_FILE))
+            .unwrap()
+            .len();
+        // `own` and the record; the copy of zephyr is the checkout's.
+        assert_eq!(size("ws-a"), 10 + record);
         assert_eq!(size(&format!("zephyr@{}", "a".repeat(12))), 1000);
     }
 

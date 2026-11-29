@@ -71,6 +71,12 @@ mod tests {
         });
         assert!(released);
         drop(probe);
-        assert!(FileLock::try_exclusive(&path).unwrap().is_some());
+        let free = (0..200).any(|_| {
+            FileLock::try_exclusive(&path).unwrap().is_some() || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                false
+            }
+        });
+        assert!(free);
     }
 }

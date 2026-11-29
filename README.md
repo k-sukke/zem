@@ -348,7 +348,7 @@ The project's `.zem/` holds only lightweight files and is git-ignored.
 ~/.zem/
 ├── tools/        # the pinned uv and the shared west venv
 ├── workspaces/   # one per resolved manifest, shared across projects
-├── checkouts/    # each project at each commit once; workspaces hold hard-linked copies
+├── checkouts/    # each project at each commit once; workspaces hold copies that share its disk
 ├── venvs/        # project Python environments (built once, never modified)
 ├── sdk/          # Zephyr SDK (only the toolchains you need)
 ├── python/       # Python interpreters managed by uv
@@ -489,10 +489,13 @@ Details and the plan are in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progre
    `rpi_pico/rp2040/w` needs its Wi-Fi chip's `hal_infineon` too: add it to west.yml, and to `[blobs].accept` for
    its blobs.
 5. **One workspace per manifest, files shared per commit.** Each distinct manifest has its own workspace, but on
-   macOS and Linux its projects are hard-linked copies of `~/.zem/checkouts/`, so Zephyr at one commit is on disk
-   once (a workspace adds only its git metadata and blobs, tens of MB). Changing west.yml still fetches Zephyr
-   again before the copy is deduplicated; on Windows every workspace keeps full copies. A file edited in place in
-   `~/.zem` changes for every workspace with that commit: edit a module in your own repository (see above).
+   macOS and Linux its projects are copies of `~/.zem/checkouts/` that share their disk (APFS clones on macOS, hard
+   links on Linux), so Zephyr at one commit is on disk once. A new manifest is filled from those checkouts and fetches
+   the rest (projects at tags or branches in an imported manifest, and those with submodules, are always fetched).
+   Blobs are still fetched per workspace. On Windows every workspace keeps full copies. Where copies are hard links
+   (Linux, or a macOS volume that is not APFS), a file edited in place in `~/.zem` changes for every workspace with
+   that commit: edit a module in your own repository (see above). `zem cache` sizes of workspaces leave out their
+   copies, so they are lower bounds.
 
 ## Development
 

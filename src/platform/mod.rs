@@ -182,6 +182,13 @@ pub fn shares_checkouts() -> bool {
     imp::SHARES_CHECKOUTS
 }
 
+/// Copy the directory tree `src` to `dst` (which must not exist) as a copy-on-write clone in
+/// one call, where the file system can (APFS on macOS). False when it could not; whatever a
+/// failure left at `dst` is the caller's to remove.
+pub fn clone_tree(src: &Path, dst: &Path) -> bool {
+    imp::clone_tree(src, dst)
+}
+
 /// Create a file symlink pointing at `target` (copied as is from another tree).
 pub fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
     imp::symlink_file(target, link)

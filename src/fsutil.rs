@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
@@ -86,54 +86,26 @@ pub fn dir_size(path: &Path) -> u64 {
     total
 }
 
-/// Identity of a file on disk, the same for all of its hard links.
-pub type FileId = (u64, u64);
-
-/// The files under `path`, by identity (Unix only: elsewhere nothing is hard-linked).
-pub fn file_ids(path: &Path) -> std::collections::HashSet<FileId> {
-    let mut ids = std::collections::HashSet::new();
-    walk_files(path, |_, meta| {
-        if let Some(id) = file_id(meta) {
-            ids.insert(id);
-        }
-    });
-    ids
-}
-
-/// Like [`dir_size`], leaving out files in `shared` (hard links into another store).
-pub fn dir_size_except(path: &Path, shared: &std::collections::HashSet<FileId>) -> u64 {
+/// Like [`dir_size`], leaving out the directories `skip` (absolute paths under `path`).
+pub fn dir_size_skipping(path: &Path, skip: &[PathBuf]) -> u64 {
     let mut total = 0;
-    walk_files(path, |_, meta| {
-        if !file_id(meta).is_some_and(|id| shared.contains(&id)) {
-            total += meta.len();
-        }
-    });
-    total
-}
-
-fn file_id(meta: &fs::Metadata) -> Option<FileId> {
-    crate::platform::metadata_identity(meta)
-}
-
-/// Every regular file under `path` (symlinks are not followed).
-fn walk_files(path: &Path, mut f: impl FnMut(&Path, &fs::Metadata)) {
     let mut pending = vec![path.to_path_buf()];
     while let Some(dir) = pending.pop() {
+        if skip.contains(&dir) {
+            continue;
+        }
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
             match entry.file_type() {
                 Ok(t) if t.is_dir() => pending.push(entry.path()),
-                Ok(t) if t.is_file() => {
-                    if let Ok(meta) = entry.metadata() {
-                        f(&entry.path(), &meta);
-                    }
-                }
-                _ => {}
+                Ok(_) => total += entry.metadata().map(|m| m.len()).unwrap_or(0),
+                Err(_) => {}
             }
         }
     }
+    total
 }
 
 /// Create an empty file if it does not exist yet.

@@ -174,6 +174,10 @@ pub fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
 
 pub const SHARES_CHECKOUTS: bool = false;
 
+pub fn clone_tree(_src: &Path, _dst: &Path) -> bool {
+    false
+}
+
 pub fn symlink_file(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::windows::fs::symlink_file(target, link)
 }

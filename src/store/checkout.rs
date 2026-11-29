@@ -1,18 +1,19 @@
 //! Project checkouts shared between workspaces, one per URL and commit, under
 //! `ZEM_HOME/checkouts/<name>-<url hash>/<commit>/`.
 //!
-//! A new workspace is fetched as usual. Then each project is shared: the first workspace
-//! with a commit hard-links its checkout into the store; later ones replace their own checkout
-//! with a hard-linked copy of the store's. A project directory stays a real directory in its
-//! workspace, so west and Zephyr see ordinary paths (a symlinked `zephyr/` breaks both: see
-//! docs/checkout-sharing-design.md §3.3), while the files' contents are on disk once.
+//! A new workspace first gets copies of what the store has, so west fetches only the rest;
+//! once frozen, what it fetched is copied into the store. A project directory stays a real
+//! directory in its workspace, so west and Zephyr see ordinary paths (a symlinked `zephyr/`
+//! breaks both: see docs/checkout-sharing-design.md §3.3), while copies share their disk:
+//! APFS clones on macOS (independent files, shared blocks), hard links elsewhere.
 //!
-//! The files are hard links: writing one in place (as vim does for files with several links,
-//! or a `>>` from the shell) changes it for every workspace with that commit, while tools that
+//! With hard links, writing a file in place (as vim does for files with several links, or a
+//! `>>` from the shell) changes it for every workspace with that commit, while tools that
 //! replace files (git checkout, many editors) only break their own copy's link. Zephyr and
 //! HALs in `~/.zem` are not meant to be edited; a shared copy that was changed anyway is
 //! never copied again (it is replaced from the next workspace with that commit). In `.git`,
-//! only `objects/` is linked; the index, HEAD and refs are written per workspace and copied.
+//! only `objects/` is hard-linked; the index, HEAD and refs are written per workspace and
+//! copied (a clone copies everything anyway).
 //!
 //! The store holds no state the workspaces depend on: removing a checkout from it leaves the
 //! workspaces' copies intact (each file lives as long as one of its links does).
@@ -32,8 +33,8 @@ use crate::home::keys::checkout_dir_name;
 use crate::process::Runner;
 use crate::store::workspace::{WorkspaceProject, WorkspaceState};
 
-/// The shared checkouts a workspace was made from, relative to `checkouts/`. Read by
-/// `zem cache` to tell which projects use a checkout.
+/// The workspace's projects that are copies of shared checkouts: project path in the
+/// workspace → checkout, relative to `checkouts/`. Read by `zem cache`.
 pub const CHECKOUTS_FILE: &str = ".zem-checkouts.json";
 
 /// Path of the checkout of `url` at `commit`, relative to `checkouts/`.
@@ -50,12 +51,28 @@ pub fn lock_name(key: &Path) -> String {
     )
 }
 
-/// The shared checkouts a workspace uses, as recorded in its directory.
-pub fn linked(workspace: &Path) -> BTreeSet<PathBuf> {
-    fsutil::read_json::<BTreeSet<PathBuf>>(&workspace.join(CHECKOUTS_FILE))
+/// The workspace's projects that are copies of shared checkouts (path → checkout).
+pub fn linked(workspace: &Path) -> BTreeMap<PathBuf, PathBuf> {
+    fsutil::read_json::<BTreeMap<PathBuf, PathBuf>>(&workspace.join(CHECKOUTS_FILE))
         .ok()
         .flatten()
         .unwrap_or_default()
+}
+
+fn record(workspace: &Path, rel: &Path, key: &Path) -> Result<()> {
+    let mut copies = linked(workspace);
+    copies.insert(rel.to_path_buf(), key.to_path_buf());
+    fsutil::write_json(&workspace.join(CHECKOUTS_FILE), &copies)
+}
+
+/// Copy the tree at `src` to `dst` (which must not exist). On macOS the whole tree is cloned
+/// in one call (APFS copy-on-write: blocks are shared, files are independent); elsewhere, or
+/// if that fails, files are hard-linked by [`link_tree`].
+pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+    if crate::platform::clone_tree(src, dst) {
+        return Ok(());
+    }
+    link_tree(src, dst).map(|_| ())
 }
 
 /// Projects that keep a checkout of their own: those whose directory holds another project
@@ -70,21 +87,7 @@ fn unshared(projects: &BTreeMap<String, WorkspaceProject>, frozen: &str) -> BTre
             out.insert(name.clone());
         }
     }
-    let value: Value = serde_yaml_ng::from_str(frozen).unwrap_or(Value::Null);
-    for project in value
-        .get("manifest")
-        .and_then(|m| m.get("projects"))
-        .and_then(Value::as_sequence)
-        .into_iter()
-        .flatten()
-    {
-        let submodules = project
-            .get("submodules")
-            .is_some_and(|s| !matches!(s, Value::Bool(false) | Value::Null));
-        if submodules && let Some(name) = project.get("name").and_then(Value::as_str) {
-            out.insert(name.to_string());
-        }
-    }
+    out.extend(with_submodules(frozen));
     out
 }
 
@@ -158,7 +161,7 @@ fn staged_in(parent: &Path) -> Result<StagedDir> {
 
 enum Shared {
     /// This workspace's checkout became the shared one.
-    Stored(usize),
+    Stored,
     /// This workspace's checkout was replaced with a copy of the shared one.
     Reused,
 }
@@ -184,7 +187,7 @@ fn share_project(
             Err(e) => return Ok(Err(e.to_string())),
         };
         let (copy, old) = (staged.path().join("copy"), staged.path().join("old"));
-        if let Err(e) = link_tree(&dest, &copy) {
+        if let Err(e) = copy_tree(&dest, &copy) {
             return Ok(Err(e.to_string()));
         }
         if let Err(e) = fs::rename(at, &old) {
@@ -199,22 +202,129 @@ fn share_project(
     // The first workspace with this commit (or the shared copy was changed): this checkout
     // becomes the shared one. Only the store is touched.
     let parent = dest.parent().unwrap_or(&dest);
-    let result = (|| -> Result<usize> {
+    let result = (|| -> Result<()> {
         fsutil::create_dir_all(parent)?;
         let staged = staged_in(parent)?;
         let copy = staged.path().join("checkout");
-        let files = link_tree(at, &copy)?;
+        copy_tree(at, &copy)?;
         if dest.exists() {
             super::gc::discard(home, &dest)?;
         }
-        fs::rename(&copy, &dest).map_err(ZemError::io(&dest))?;
-        Ok(files)
+        fs::rename(&copy, &dest).map_err(ZemError::io(&dest))
     })();
-    Ok(result.map(Shared::Stored).map_err(|e| e.to_string()))
+    Ok(result.map(|()| Shared::Stored).map_err(|e| e.to_string()))
+}
+
+/// A project the manifest names at a commit, before anything is fetched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wanted {
+    pub name: String,
+    pub url: String,
+    pub commit: String,
+    /// Where west puts it, relative to the workspace.
+    pub rel: PathBuf,
+}
+
+/// Before `west update`: give the workspace a copy of every wanted project the store has a
+/// clean checkout of, so west finds it cloned at its commit and fetches only the rest.
+/// Returns the projects copied, with where they were put. `skip` names projects that must not
+/// be shared (submodules). Callers must hold the workspace lock.
+pub fn prelink(
+    home: &ZemHome,
+    env: &EnvBuilder,
+    runner: &Runner,
+    workspace: &Path,
+    wanted: &[Wanted],
+    skip: &BTreeSet<String>,
+) -> Result<BTreeMap<String, PathBuf>> {
+    let mut copied = BTreeMap::new();
+    if !crate::platform::shares_checkouts() {
+        return Ok(copied);
+    }
+    // Outer directories first: a project nested in another is then copied into the outer
+    // one's copy rather than making the outer one look present.
+    let mut wanted: Vec<&Wanted> = wanted.iter().collect();
+    wanted.sort_by_key(|p| p.rel.components().count());
+    for project in wanted {
+        let at = workspace.join(&project.rel);
+        if skip.contains(&project.name) || at.exists() || !crate::manifest::is_sha(&project.commit)
+        {
+            continue;
+        }
+        let key = key(&project.url, &project.commit);
+        let dest = home.checkouts_dir().join(&key);
+        let _lock = lock(home, &lock_name(&key))?;
+        if !is_clean_at(env, runner, &dest, &project.commit) {
+            continue;
+        }
+        // Copy in a staging directory and rename into place, so an interruption never leaves
+        // a half copy where west expects a checkout.
+        let result = (|| -> Result<()> {
+            let staged = staged_in(workspace)?;
+            let copy = staged.path().join("copy");
+            copy_tree(&dest, &copy)?;
+            if let Some(parent) = at.parent() {
+                fsutil::create_dir_all(parent)?;
+            }
+            fs::rename(&copy, &at).map_err(ZemError::io(&at))
+        })();
+        match result {
+            Ok(()) => {
+                runner.note(&format!("{}: copied from {}", project.name, key.display()));
+                copied.insert(project.name.clone(), project.rel.clone());
+                record(workspace, &project.rel, &key)?;
+            }
+            Err(e) => runner.note(&format!("{}: fetched instead ({e})", project.name)),
+        }
+    }
+    Ok(copied)
+}
+
+/// After `west update`: keep only the copies that are where west put their project. A copy
+/// elsewhere (a path zem got wrong, or a project west left inactive) is removed with its
+/// record. Returns the names whose copies stand.
+pub fn keep_copies_west_uses(
+    workspace: &Path,
+    copied: &BTreeMap<String, PathBuf>,
+    projects: &BTreeMap<String, WorkspaceProject>,
+) -> Result<BTreeSet<String>> {
+    let mut kept = BTreeSet::new();
+    for (name, rel) in copied {
+        if projects.get(name).is_some_and(|p| &p.rel == rel) {
+            kept.insert(name.clone());
+            continue;
+        }
+        let mut copies = linked(workspace);
+        copies.remove(rel);
+        fsutil::write_json(&workspace.join(CHECKOUTS_FILE), &copies)?;
+        // Leave it if some project lives there or under it after all.
+        if !projects.values().any(|p| p.rel.starts_with(rel)) {
+            fsutil::remove_dir_all_if_exists(&workspace.join(rel))?;
+        }
+    }
+    Ok(kept)
+}
+
+/// Projects with submodules in `manifest`, which are not shared.
+pub fn with_submodules(manifest: &str) -> BTreeSet<String> {
+    let value: Value = serde_yaml_ng::from_str(manifest).unwrap_or(Value::Null);
+    value
+        .get("manifest")
+        .and_then(|m| m.get("projects"))
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter(|p| {
+            p.get("submodules")
+                .is_some_and(|s| !matches!(s, Value::Bool(false) | Value::Null))
+        })
+        .filter_map(|p| p.get("name").and_then(Value::as_str).map(str::to_string))
+        .collect()
 }
 
 /// Share the projects of a freshly fetched workspace through the store. Run before the
 /// workspace's marker is written, so an interrupted share is redone by the next sync.
+/// `copied` names the projects [`prelink`] already copied from the store.
 /// Project paths do not change: each stays a real directory in the workspace.
 pub fn share(
     home: &ZemHome,
@@ -222,6 +332,7 @@ pub fn share(
     runner: &Runner,
     workspace: &Path,
     frozen: &str,
+    copied: &BTreeSet<String>,
     state: WorkspaceState,
 ) -> Result<WorkspaceState> {
     if !crate::platform::shares_checkouts() {
@@ -238,26 +349,21 @@ pub fn share(
         }
     }
     let keep = unshared(&state.projects, frozen);
-    let mut keys: BTreeSet<PathBuf> = linked(workspace);
     for (name, project) in &state.projects {
-        if keep.contains(name) {
+        if keep.contains(name) || copied.contains(name) {
             continue;
         }
         let at = workspace.join(&project.rel);
         let key = key(&project.url, &project.commit);
         match share_project(home, env, runner, workspace, &at, &key, &project.commit)? {
             Ok(Shared::Reused) => runner.note(&format!("{name}: copied from {}", key.display())),
-            Ok(Shared::Stored(files)) => runner.note(&format!(
-                "{name}: stored {files} files as {}",
-                key.display()
-            )),
+            Ok(Shared::Stored) => runner.note(&format!("{name}: stored as {}", key.display())),
             Err(why) => {
                 runner.note(&format!("{name}: keeps its own checkout ({why})"));
                 continue;
             }
         }
-        keys.insert(key);
-        fsutil::write_json(&workspace.join(CHECKOUTS_FILE), &keys)?;
+        record(workspace, &project.rel, &key)?;
     }
     Ok(state)
 }
@@ -336,8 +442,32 @@ mod tests {
         store_checkout(home).join("f")
     }
 
-    fn dest_index(home: &ZemHome) -> PathBuf {
-        store_checkout(home).join(".git").join("index")
+    #[test]
+    fn link_tree_links_files_and_copies_git_metadata() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(src.join(".git").join("objects").join("pack")).unwrap();
+        std::fs::create_dir_all(src.join("kernel")).unwrap();
+        std::fs::write(src.join("kernel").join("sched.c"), "c").unwrap();
+        std::fs::write(src.join(".git").join("index"), "i").unwrap();
+        std::fs::write(
+            src.join(".git").join("objects").join("pack").join("p.pack"),
+            "p",
+        )
+        .unwrap();
+        crate::platform::symlink_file(Path::new("kernel/sched.c"), &src.join("link")).unwrap();
+        let dst = tmp.path().join("dst");
+        assert_eq!(link_tree(&src, &dst).unwrap(), 2);
+        let same = |rel: &str| inode(&src.join(rel)) == inode(&dst.join(rel));
+        assert!(same("kernel/sched.c") && same(".git/objects/pack/p.pack"));
+        assert!(!same(".git/index"));
+        assert_eq!(
+            std::fs::read_link(dst.join("link")).unwrap(),
+            Path::new("kernel/sched.c")
+        );
     }
 
     #[test]
@@ -401,7 +531,7 @@ mod tests {
         };
         let env = EnvBuilder::from_current();
         let runner = Runner::new(None, false).unwrap();
-        share(home, &env, &runner, &workspace, "", state).unwrap();
+        share(home, &env, &runner, &workspace, "", &BTreeSet::new(), state).unwrap();
         at
     }
 
@@ -415,18 +545,138 @@ mod tests {
         let remote = tmp.path().join("remote");
         let commit = repo(&remote);
         let url = format!("file://{}", remote.display());
-        let a = share_clone(&home, "ws-a", &url, &commit);
-        // An in-place write through a hard link reaches the shared copy.
-        std::fs::write(a.join("f"), "edited").unwrap();
-        assert_eq!(
-            std::fs::read_to_string(store_file(&home)).unwrap(),
-            "edited"
-        );
+        share_clone(&home, "ws-a", &url, &commit);
+        // An in-place write through a hard link (or straight into the store) changes it.
+        std::fs::write(store_file(&home), "edited").unwrap();
         let b = share_clone(&home, "ws-b", &url, &commit);
         assert_eq!(std::fs::read_to_string(b.join("f")).unwrap(), "x");
         // ws-b's clean checkout replaced the changed shared copy.
-        assert_eq!(inode(&b.join("f")), inode(&store_file(&home)));
-        assert_ne!(inode(&a.join("f")), inode(&b.join("f")));
+        assert_eq!(std::fs::read_to_string(store_file(&home)).unwrap(), "x");
+    }
+
+    #[test]
+    fn prelink_copies_only_clean_checkouts_at_commits() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let home = ZemHome::new(tmp.path().join("zh"));
+        let remote = tmp.path().join("remote");
+        let commit = repo(&remote);
+        let url = format!("file://{}", remote.display());
+        share_clone(&home, "ws-a", &url, &commit);
+
+        let workspace = home.workspaces_dir().join("ws-b");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let wanted = |name: &str, commit: &str, rel: &str| Wanted {
+            name: name.into(),
+            url: url.clone(),
+            commit: commit.into(),
+            rel: PathBuf::from(rel),
+        };
+        let env = EnvBuilder::from_current();
+        let runner = Runner::new(None, false).unwrap();
+        let copied = prelink(
+            &home,
+            &env,
+            &runner,
+            &workspace,
+            &[
+                wanted("lib", &commit, "deps/lib"),
+                // Not in the store, a branch, and a project with submodules: west fetches.
+                wanted("other", &"0".repeat(40), "other"),
+                wanted("branch", "main", "branch"),
+                wanted("subs", &commit, "subs"),
+            ],
+            &BTreeSet::from(["subs".to_string()]),
+        )
+        .unwrap();
+        assert_eq!(
+            copied,
+            BTreeMap::from([("lib".to_string(), PathBuf::from("deps/lib"))])
+        );
+        let at = workspace.join("deps").join("lib");
+        assert_eq!(std::fs::read_to_string(at.join("f")).unwrap(), "x");
+        assert_eq!(
+            linked(&workspace).get(Path::new("deps/lib")),
+            Some(&key(&url, &commit))
+        );
+        assert!(!workspace.join("other").exists() && !workspace.join("subs").exists());
+        assert_eq!(linked(&workspace).len(), 1);
+        // A directory that is already there is left to west.
+        let again = prelink(
+            &home,
+            &env,
+            &runner,
+            &workspace,
+            &[wanted("lib", &commit, "deps/lib")],
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        assert!(again.is_empty());
+    }
+
+    #[test]
+    fn prelink_skips_a_changed_shared_copy() {
+        if !crate::platform::shares_checkouts() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let home = ZemHome::new(tmp.path().join("zh"));
+        let remote = tmp.path().join("remote");
+        let commit = repo(&remote);
+        let url = format!("file://{}", remote.display());
+        share_clone(&home, "ws-a", &url, &commit);
+        std::fs::write(store_file(&home), "edited").unwrap();
+        let workspace = home.workspaces_dir().join("ws-b");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let env = EnvBuilder::from_current();
+        let runner = Runner::new(None, false).unwrap();
+        let wanted = [Wanted {
+            name: "lib".into(),
+            url: url.clone(),
+            commit: commit.clone(),
+            rel: PathBuf::from("lib"),
+        }];
+        let copied = prelink(&home, &env, &runner, &workspace, &wanted, &BTreeSet::new()).unwrap();
+        assert!(copied.is_empty() && !workspace.join("lib").exists());
+    }
+
+    #[test]
+    fn copies_west_did_not_use_are_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path();
+        for dir in ["imp", "zephyr", "pre/imp"] {
+            std::fs::create_dir_all(workspace.join(dir)).unwrap();
+        }
+        let copied = BTreeMap::from([
+            ("zephyr".to_string(), PathBuf::from("zephyr")),
+            // zem copied `imp` to `imp`, but west put it under its path-prefix.
+            ("imp".to_string(), PathBuf::from("imp")),
+            // A project west left inactive.
+            ("gone".to_string(), PathBuf::from("gone")),
+        ]);
+        record(workspace, Path::new("zephyr"), Path::new("zephyr-1/a")).unwrap();
+        record(workspace, Path::new("imp"), Path::new("imp-1/a")).unwrap();
+        let projects: BTreeMap<String, WorkspaceProject> =
+            [("zephyr", "zephyr"), ("imp", "pre/imp")]
+                .into_iter()
+                .map(|(n, r)| (n.to_string(), project(r)))
+                .collect();
+        let kept = keep_copies_west_uses(workspace, &copied, &projects).unwrap();
+        assert_eq!(kept, BTreeSet::from(["zephyr".to_string()]));
+        assert!(!workspace.join("imp").exists() && workspace.join("pre/imp").is_dir());
+        assert_eq!(
+            linked(workspace).into_keys().collect::<Vec<_>>(),
+            [PathBuf::from("zephyr")]
+        );
+    }
+
+    #[test]
+    fn submodule_projects_are_found_in_a_manifest() {
+        let manifest = "manifest:\n  projects:\n  - name: a\n    submodules: true\n  - name: b\n    submodules: false\n  - name: c\n    submodules:\n    - path: x\n  - name: d\n";
+        let found: Vec<_> = with_submodules(manifest).into_iter().collect();
+        assert_eq!(found, ["a", "c"]);
     }
 
     #[test]
@@ -504,20 +754,24 @@ mod tests {
                 )]),
                 created: true,
             };
-            let state = share(&home, &env, &runner, &workspace, "", state).unwrap();
+            let state = share(
+                &home,
+                &env,
+                &runner,
+                &workspace,
+                "",
+                &BTreeSet::new(),
+                state,
+            )
+            .unwrap();
             // A real directory, with files shared with the store.
             assert!(std::fs::symlink_metadata(&at).unwrap().is_dir());
             assert_eq!(state.projects["lib"].path, at);
             assert_eq!(linked(&workspace).len(), 1);
-            stored.push(inode(&at.join("f")));
-            // Per-workspace git metadata is a copy.
-            assert_ne!(
-                inode(&at.join(".git").join("index")),
-                inode(&dest_index(&home))
-            );
+            stored.push(std::fs::read_to_string(at.join("f")).unwrap());
         }
-        assert_eq!(stored[0], stored[1]);
-        assert_eq!(stored[0], inode(&store_file(&home)));
+        assert_eq!(stored, ["x", "x"]);
+        assert_eq!(std::fs::read_to_string(store_file(&home)).unwrap(), "x");
         // git sees a clean checkout through the links.
         let out = std::process::Command::new("git")
             .arg("-C")
