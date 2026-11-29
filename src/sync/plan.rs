@@ -199,3 +199,25 @@ impl SyncPlan {
 pub fn short(sha: &str) -> &str {
     &sha[..sha.len().min(12)]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warns_when_the_board_name_was_expanded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text = "schema = 1\n[project]\nname = \"p\"\n[zephyr]\nversion = \"v4.2.0\"\n[target]\nboard = \"esp32s3_devkitc\"\n";
+        std::fs::write(tmp.path().join("zem.toml"), text).unwrap();
+        let loaded = crate::config::load(tmp.path()).unwrap();
+        let home = ZemHome::new(tmp.path().join("zh"));
+        let plan = plan(&loaded, &home).unwrap();
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("was expanded to `esp32s3_devkitc/esp32s3/procpu`")),
+            "{:?}",
+            plan.warnings
+        );
+    }
+}

@@ -86,7 +86,7 @@ pub enum ZemError {
     #[diagnostic(
         code(zem::store::invalid_archive),
         help(
-            "the download may be damaged or the release layout changed; run `zem sync` again, and report it if it persists"
+            "the archive passed its checksum, so the release is laid out differently than this zem expects; please report it"
         )
     )]
     InvalidArchive { path: PathBuf, message: String },

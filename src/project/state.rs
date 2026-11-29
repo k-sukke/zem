@@ -91,6 +91,25 @@ mod tests {
     use super::*;
     use crate::home::ZemHome;
 
+    /// A state.json as zem 0.3.3 wrote it (with `vendor` and `source`), which still parses.
+    #[test]
+    fn reads_state_from_older_zem() {
+        let text = r#"{
+          "schema": 1, "zem_version": "0.3.3", "config_hash": "h", "zem_home": "/zh",
+          "target": {"board": "xiao_esp32c3", "vendor": "espressif", "soc": "esp32c3",
+                     "arch": "riscv", "toolchains": ["riscv64-zephyr-elf"], "source": "board_yml"},
+          "workspace": {"key": "ws", "path": "/zh/workspaces/ws"},
+          "zephyr_base": "/zh/workspaces/ws/zephyr",
+          "modules": {"hal_espressif": "/zh/workspaces/ws/modules/hal/espressif"},
+          "venv": {"key": "v", "path": "/zh/venvs/v"},
+          "sdk": {"key": "0.17.2", "path": "/zh/sdk/zephyr-sdk-0.17.2"},
+          "synced_at": 1
+        }"#;
+        let state: ProjectState = serde_json::from_str(text).unwrap();
+        assert_eq!(state.target.soc, "esp32c3");
+        assert_eq!(state.sdk.key, "0.17.2");
+    }
+
     #[test]
     fn state_round_trips_and_dir_is_ignored() {
         let tmp = tempfile::tempdir().unwrap();
