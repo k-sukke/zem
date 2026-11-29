@@ -175,7 +175,7 @@ pub fn clone_tree(_src: &Path, _dst: &Path) -> bool {
     false
 }
 
-pub fn symlink_file(target: &Path, link: &Path) -> std::io::Result<()> {
+pub fn copy_symlink(target: &Path, link: &Path, _to_dir: bool) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 

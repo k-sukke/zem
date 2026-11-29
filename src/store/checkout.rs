@@ -130,7 +130,8 @@ pub fn link_tree(src: &Path, dst: &Path) -> Result<usize> {
                 pending.push(rel);
             } else if kind.is_symlink() {
                 let target = fs::read_link(&s).map_err(ZemError::io(&s))?;
-                crate::platform::symlink_file(&target, &d).map_err(ZemError::io(&d))?;
+                let to_dir = fs::metadata(&s).is_ok_and(|m| m.is_dir());
+                crate::platform::copy_symlink(&target, &d, to_dir).map_err(ZemError::io(&d))?;
             } else if per_workspace(&rel) {
                 fs::copy(&s, &d).map_err(ZemError::io(&d))?;
             } else {
@@ -593,12 +594,21 @@ mod tests {
             "p",
         )
         .unwrap();
-        crate::platform::symlink_file(Path::new("kernel/sched.c"), &src.join("link")).unwrap();
+        crate::platform::copy_symlink(Path::new("kernel/sched.c"), &src.join("link"), false)
+            .unwrap();
+        crate::platform::copy_symlink(Path::new("kernel"), &src.join("dirlink"), true).unwrap();
         let dst = tmp.path().join("dst");
         assert_eq!(link_tree(&src, &dst).unwrap(), 2);
-        let same = |rel: &str| inode(&src.join(rel)) == inode(&dst.join(rel));
-        assert!(same("kernel/sched.c") && same(".git/objects/pack/p.pack"));
-        assert!(!same(".git/index"));
+        assert_eq!(
+            fs::read_to_string(dst.join("dirlink").join("sched.c")).unwrap(),
+            "c"
+        );
+        // Where file identities are known (not on Windows), links share them.
+        if inode(&src.join("kernel/sched.c")).is_some() {
+            let same = |rel: &str| inode(&src.join(rel)) == inode(&dst.join(rel));
+            assert!(same("kernel/sched.c") && same(".git/objects/pack/p.pack"));
+            assert!(!same(".git/index"));
+        }
         assert_eq!(
             std::fs::read_link(dst.join("link")).unwrap(),
             Path::new("kernel/sched.c")
