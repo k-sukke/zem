@@ -180,6 +180,22 @@ impl ProjectManifest {
         // Zephyr's revision before anything is fetched, so it must be named here.
         let names_zephyr = projects.iter().any(|p| p.name == ZEPHYR_PROJECT)
             || entries.iter().any(|e| e.get("import").is_some());
+        // `west build`, `flash` and `blobs` are Zephyr's extension commands: they exist only
+        // when Zephyr's own manifest is imported or the project names them.
+        if let Some(entry) = entries
+            .iter()
+            .find(|e| e.get("name").and_then(scalar).as_deref() == Some(ZEPHYR_PROJECT))
+            && entry.get("import").is_none()
+            && entry.get("west-commands").is_none()
+        {
+            return Err(invalid(
+                format!(
+                    "project `{ZEPHYR_PROJECT}` neither imports Zephyr's west.yml nor names its west commands"
+                ),
+                "add `west-commands: scripts/west-commands.yml` to the zephyr project (or an `import:`), \
+                 or `west build` / `flash` / `blobs` do not exist",
+            ));
+        }
         if !names_zephyr {
             return Err(invalid(
                 format!("no project named `{ZEPHYR_PROJECT}`"),
@@ -400,10 +416,10 @@ manifest:
     #[test]
     fn canonical_form_ignores_layout_and_comments() {
         let a = parse(T2).unwrap();
-        let reordered = "manifest:\n  projects:\n    - revision: v4.2.0  # tag\n      url: https://x/zephyr\n      name: zephyr\n";
+        let reordered = "manifest:\n  projects:\n    - revision: v4.2.0  # tag\n      url: https://x/zephyr\n      west-commands: scripts/west-commands.yml\n      name: zephyr\n";
         let b = parse(reordered).unwrap();
         let c =
-            parse("manifest:\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n      revision: v4.2.0\n").unwrap();
+            parse("manifest:\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n      west-commands: scripts/west-commands.yml\n      revision: v4.2.0\n").unwrap();
         assert_eq!(b.canonical(), c.canonical());
         assert_ne!(a.canonical(), c.canonical());
     }
@@ -411,12 +427,12 @@ manifest:
     #[test]
     fn defaults_and_west_default_revision() {
         let m = parse(
-            "manifest:\n  defaults:\n    revision: develop\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n    - name: b\n      url: https://x/b\n      revision: 1.0\n",
+            "manifest:\n  defaults:\n    revision: develop\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n      west-commands: scripts/west-commands.yml\n    - name: b\n      url: https://x/b\n      revision: 1.0\n",
         )
         .unwrap();
         assert_eq!(m.projects()[0].revision, "develop");
         assert_eq!(m.projects()[1].revision, "1.0");
-        let m = parse("manifest:\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n")
+        let m = parse("manifest:\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n      west-commands: scripts/west-commands.yml\n")
             .unwrap();
         assert_eq!(m.projects()[0].revision, "master");
     }
@@ -430,6 +446,9 @@ manifest:
         assert!(parse(no_zephyr).unwrap_err().to_string().contains("zephyr"));
         let no_base = "manifest:\n  remotes:\n    - name: up\n  projects:\n    - name: zephyr\n      remote: up\n";
         assert!(parse(no_base).unwrap_err().to_string().contains("url-base"));
+        let no_commands = "manifest:\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n      revision: main\n";
+        let err = parse(no_commands).unwrap_err().to_string();
+        assert!(err.contains("west commands"), "{err}");
         let unknown_remote = "manifest:\n  projects:\n    - name: zephyr\n      remote: nope\n";
         assert!(
             parse(unknown_remote)

@@ -1,6 +1,7 @@
 //! The project's west.yml: reading it, pinning its revisions, and the minimal one `zem init`
 //! writes.
 
+pub mod module_yml;
 pub mod template;
 mod west_yml;
 
