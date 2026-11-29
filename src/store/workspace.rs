@@ -112,7 +112,7 @@ impl WorkspaceStore<'_> {
     pub fn ensure(&self, source: Source<'_>, force_update: bool) -> Result<WorkspaceState> {
         let previous = self.marker();
         let created = previous.is_none();
-        let mut copied = BTreeSet::new();
+        let mut copied = BTreeMap::new();
         if created {
             let (text, freeze) = match source {
                 Source::Pinned(text) => (text, true),
@@ -146,6 +146,7 @@ impl WorkspaceStore<'_> {
 
         let mut state = self.read_state(created)?;
         if created && let Some(home) = self.checkouts {
+            let copied = checkout::keep_copies_west_uses(self.dir, &copied, &state.projects)?;
             let frozen = self.manifest_text()?;
             state = checkout::share(
                 home,
@@ -170,9 +171,12 @@ impl WorkspaceStore<'_> {
 
     /// Copy what the store has before `west update`: the projects `manifest` lists, then the
     /// ones its imports bring in, once the import sources are here to be read.
-    fn prelink(&self, home: &ZemHome, manifest: &str) -> Result<BTreeSet<String>> {
+    fn prelink(&self, home: &ZemHome, manifest: &str) -> Result<BTreeMap<String, PathBuf>> {
         let skip = checkout::with_submodules(manifest);
-        let listed = ProjectManifest::parse(&self.manifest_path(), manifest)?;
+        // Only an optimisation: west fetches whatever is not copied.
+        let Ok(listed) = ProjectManifest::parse(&self.manifest_path(), manifest) else {
+            return Ok(BTreeMap::new());
+        };
         let wanted: Vec<Wanted> = listed
             .projects()
             .iter()

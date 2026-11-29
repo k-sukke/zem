@@ -490,10 +490,12 @@ Details and the plan are in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progre
    its blobs.
 5. **One workspace per manifest, files shared per commit.** Each distinct manifest has its own workspace, but on
    macOS and Linux its projects are copies of `~/.zem/checkouts/` that share their disk (APFS clones on macOS, hard
-   links on Linux), so Zephyr at one commit is on disk once and a new manifest fetches only the projects no other
-   workspace has. Blobs are still fetched per workspace. On Windows every workspace keeps full copies. On Linux a
-   file edited in place in `~/.zem` changes for every workspace with that commit: edit a module in your own
-   repository (see above).
+   links on Linux), so Zephyr at one commit is on disk once. A new manifest is filled from those checkouts and fetches
+   the rest (projects at tags or branches in an imported manifest, and those with submodules, are always fetched).
+   Blobs are still fetched per workspace. On Windows every workspace keeps full copies. Where copies are hard links
+   (Linux, or a macOS volume that is not APFS), a file edited in place in `~/.zem` changes for every workspace with
+   that commit: edit a module in your own repository (see above). `zem cache` sizes of workspaces leave out their
+   copies, so they are lower bounds.
 
 ## Development
 

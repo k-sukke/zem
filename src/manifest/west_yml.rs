@@ -184,6 +184,15 @@ impl ProjectManifest {
                 .get("path")
                 .and_then(scalar)
                 .unwrap_or_else(|| name.clone());
+            // west puts a project that imports with `path-prefix` under that prefix too.
+            let path = match entry
+                .get("import")
+                .and_then(|i| i.get("path-prefix"))
+                .and_then(scalar)
+            {
+                Some(prefix) => format!("{}/{path}", prefix.trim_end_matches('/')),
+                None => path,
+            };
             projects.push(TopProject {
                 index,
                 name,
@@ -416,6 +425,17 @@ manifest:
         let unpinned: Vec<_> = m.unpinned().map(|p| p.name.as_str()).collect();
         assert_eq!(unpinned, ["zephyr"]);
         assert_eq!(m.warnings.len(), 1, "{:?}", m.warnings);
+        assert_eq!(m.projects()[1].path, "acme-drivers");
+    }
+
+    #[test]
+    fn import_path_prefix_moves_the_importing_project_too() {
+        let m = parse(
+            "manifest:\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n      west-commands: scripts/west-commands.yml\n    - name: imp\n      url: https://x/imp\n      path: deps/imp\n      import:\n        path-prefix: pre/\n",
+        )
+        .unwrap();
+        assert_eq!(m.projects()[0].path, "zephyr");
+        assert_eq!(m.projects()[1].path, "pre/deps/imp");
     }
 
     #[test]
