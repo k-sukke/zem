@@ -157,7 +157,8 @@ impl WorkspaceStore<'_> {
         Ok(parse_west_list(&out))
     }
 
-    /// Checked-out commit of each named project (the manifest repository has none).
+    /// Checked-out commit of each named project. Kept apart from `list_projects`: `{sha}`
+    /// fails for the manifest repository, so only named projects can be asked for it.
     pub fn commits<'n>(
         &self,
         names: impl IntoIterator<Item = &'n str>,

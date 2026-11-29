@@ -31,13 +31,8 @@ pub fn ensure(home: &ZemHome) -> Result<Uv> {
             fetched: false,
         });
     }
-    let target = platform::uv_target().ok_or_else(|| {
-        unsupported(&format!(
-            "for {} {}",
-            platform::Os::current().name(),
-            platform::arch_name()
-        ))
-    })?;
+    let target = platform::uv_target()
+        .ok_or_else(|| unsupported(&format!("for {}", platform::host_description())))?;
 
     let _lock = lock(home, &format!("uv-{UV_VERSION}"))?;
     if path.is_file() {
@@ -85,7 +80,9 @@ fn install_archive(home: &ZemHome, archive: &Path, target: &str) -> Result<()> {
     fs::rename(&top, &dest).map_err(ZemError::io(&dest))
 }
 
-/// Extract a `.tar.gz` or `.zip` archive, chosen by file name.
+/// Extract a `.tar.gz` or `.zip` archive, chosen by file name. Both formats are handled on
+/// every OS so tests cover both; the SDK's tar.xz / 7z extraction lives in `platform` instead
+/// because those decoders are per-OS dependencies.
 fn unpack(archive: &Path, dest: &Path) -> std::io::Result<()> {
     let file = BufReader::new(File::open(archive)?);
     if archive.extension().is_some_and(|e| e == "zip") {
