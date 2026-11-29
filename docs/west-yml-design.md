@@ -277,6 +277,7 @@ zem を通さない素の `west` は、zem の workspace を知らないので�
 1. **ディスク使用量**: 中身が違う manifest ごとに、workspace を丸ごと持つ（Zephyr は浅い取得でも数百 MB）。west.yml にモジュールを 1 つ足すだけで、Zephyr ごと取得し直すことになる。
    v1 はこれを受け入れる（git オブジェクトの共有はスコープ外）。将来の候補は、west の `--name-cache`（既存の workspace から `git clone` する。初回のセットアップでしか使わず、あとに依存を残さない）。
    `zem cache gc` が、どのプロジェクトからも参照されない workspace を消すことが前提になる。
+   → プロジェクト単位でチェックアウトを共有する設計を [checkout-sharing-design.md](checkout-sharing-design.md) で検討中。
 2. **ls-remote の分のネットワーク**: ロックがないか、west.yml が変わったときは、ブランチやタグのプロジェクトごとに ls-remote する。private リポジトリでは、ここで初めて認証エラーが出ることがある。エラー文言で、どのプロジェクトの URL かを示す。
 3. **west のバージョン**: `--active-only` は west 1.4.0 で入った（1.2.0、1.3.0 にはない。確認済み）。共有の west venv には `west>=1.4` を入れる。
 4. **プロジェクトの名前の衝突**: 2 つのプロジェクトが同じ鍵になるのは中身が同じときだけなので、名前の衝突は起こらない（今の project-filter 方式の問題は解消する）。
