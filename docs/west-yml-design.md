@@ -1,0 +1,296 @@
+# プロジェクトの west.yml と併用する設計
+
+> 状態: **設計案（ユーザー確認待ち）**。確認が取れるまで実装しない
+> 作成: 2026-11-29。対象: v0.3.4 の次
+> 前提: 既存の `zem.toml` / `zem.lock` / `state.json` との互換性は持たない。移行コードも書かない
+> 制約: 2026-12-09 の Zephyr meetup が終わるまで main は変えない。デモ環境（Homebrew の zem v0.3.4 と既存の `~/.zem`）には触れない
+
+---
+
+## 1. 目的
+
+今の zem は `zem.toml` から `west.yml` を生成し、`~/.zem/workspaces/<zephyr url+revision>/manifest/` に隠している。
+そのため、自社の private モジュールや HAL の fork を使えない。T2 構成の `west.yml` をすでに持つチームは zem を採用できない。
+
+方針を次のように変える。
+
+- **ソース（Zephyr 本体、モジュール、private リポジトリ、HAL の fork）はプロジェクトの `west.yml` が決める。** 正は 1 つで、zem.toml にはソースを書かない。
+- **zem は `west.yml` が扱わない層だけを担当する。** 具体的には SDK とツールチェーン、Python、blob、ホストからの隔離、それらをまとめたロック、プロジェクト専用の west 設定、ホストツールの確認。
+
+## 2. 決定事項
+
+### 2.1 プロジェクトの構成
+
+```
+my-app/
+├── west.yml        # 必須。置き場所はルートに固定（設定項目にしない）
+├── zem.toml        # 必須
+├── zem.lock        # sync が書く。コミットする
+├── boards/         # 任意。自作ボード
+├── CMakeLists.txt
+├── prj.conf
+└── src/main.c
+```
+
+### 2.2 `zem.toml`
+
+west.yml で書けないことだけを書く。
+
+```toml
+[target]
+board = "xiao_esp32c3"            # 必須
+
+[blobs]
+accept = ["hal_espressif"]        # ライセンスに同意するモジュールを個別に指定
+
+# 以下は省略可（書かなければ既定値）
+[python]
+version = "3.12"
+requirements = ["requirements.txt"]   # プロジェクト独自の requirements ファイル（zem.toml からの相対パス）
+build_tools = "venv"                  # "venv"（cmake と ninja を venv に入れる）| "host"
+
+[sdk]
+version = "auto"                      # zephyr/SDK_VERSION に従う
+toolchains = []                       # ボードから決まる分に追加するもの
+
+[env]
+isolation = "denylist"                # | "strict"
+passthrough = []
+set = {}
+
+[build]
+dir = "build"
+cmake_args = []
+```
+
+- **なくすもの**: `schema`、`[project]`、`[zephyr]`、`[modules]`、`[target].arch`、`[target].board_roots`、`[blobs].accept_licenses`、`[python].extra_requirements`
+  - `[project].name` は使い道がほぼない（表示用のみ）ため、ディレクトリ名で代用する。
+  - `[target].arch` は、ツリーから決まらないボードを助けるための逃げ道だった。今後は、自作ボードに twister の yaml を書いてもらう（エラー文言もそう案内する）。
+  - `[target].board_roots` は、モジュールの `board_root` に役割を移す（§2.5）。プロジェクト外のボード定義は、`zephyr/module.yml` を持つリポジトリにして west.yml に載せる。
+  - `extra_requirements`（パッケージ名の列）は、`requirements`（ファイルの列）に置き換える。
+- **改名**: `install_cmake_ninja`（bool）→ `build_tools = "venv" | "host"`
+- **検証**: `[blobs].accept` の各名前について、west.yml を解決した結果に存在し、かつ `module.yml` に `blobs:` を持つモジュールでなければエラーにする（sync 時）。
+- `deny_unknown_fields` は今どおり有効にする。旧形式の `zem.toml` は「unknown field `zephyr`」などのエラーになるので、その場合は「v0.4 で形式が変わった。`zem init --force` で作り直す」とヒントを出す（移行コードは書かない）。
+
+### 2.3 `zem init`
+
+`zem.toml`、hello world（`CMakeLists.txt`、`prj.conf`、`src/main.c`）、最小の `west.yml` を書き出す。
+
+```yaml
+manifest:
+  remotes:
+    - name: zephyrproject-rtos
+      url-base: https://github.com/zephyrproject-rtos
+  projects:
+    - name: zephyr
+      remote: zephyrproject-rtos
+      revision: v4.2.0
+      import:
+        name-allowlist: [hal_espressif]
+```
+
+- `name-allowlist` に入れる HAL は、Zephyr のツリーでボードを解決して決める（今の sync と同じ `board_yml::resolve` → ベンダープロファイルの `hal_modules`、アーキテクチャのモジュール）。
+  - init の時点ではツリーがないので、**Zephyr を浅い部分クローン**で取得する。`git clone --depth 1 --filter=blob:none --sparse --branch <rev>` のあと `git sparse-checkout set boards soc`（ボードの解決に要るのは `boards/` と `soc/` の yaml だけ）。
+  - 取得先は `~/.zem/cache/zephyr-index/<rev のハッシュ>/` とし、同じリビジョンの init では使い回す。`zem cache gc` の対象に入れる。
+  - ネットワークに出られない場合や、ボードがツリーで見つからない場合（プロジェクトの `boards/` にしかない自作ボードなど）は、警告を出したうえで、zephyr の `import` を書かない west.yml（Zephyr 本体だけ）を書き出す。
+    HAL を足す場所は、コメントで示す。sync は §2.4 の警告で HAL の不足を知らせる。
+    ※ west は空の allowlist を「絞り込みなし」と扱い、全モジュールを取ってしまう。そのため、`name-allowlist: []` は書かない。
+- **既に `west.yml` があるディレクトリ**（既存の T2 プロジェクトに zem を入れる場合）では、`west.yml` を上書きしない。`zem.toml` だけを書き、hello world も既存のファイルがあれば書かない。`--force` は `zem.toml` だけを対象にする（west.yml は決して上書きしない）。
+- `--feature` は廃止する（モジュールの追加は west.yml の `name-allowlist` を編集する）。`--zephyr-version` は west.yml の `revision` に書く値として残す。
+
+### 2.4 ボードの HAL の自動追加をやめる
+
+sync はボードを解決したあと、ベンダーの `hal_modules` とアーキテクチャのモジュール（`cmsis_6` など）のうち、
+**`zephyr/west.yml` に存在するのに解決結果に含まれないもの**を警告する。west.yml には手を入れない。
+
+```
+warning: board xiao_esp32c3 usually needs hal_espressif, which west.yml does not include
+  add it to `import: name-allowlist:` of the zephyr project in west.yml
+```
+
+### 2.5 sync
+
+1. **west.yml を読む**（§3.1 の制約を検証）。
+2. **リビジョンを固定する**（§3.2）。トップレベルの各プロジェクトのうち、ブランチ名で書かれたものを SHA に置き換えた「固定済み manifest」を作る。
+3. **workspace の鍵を決める**。固定済み manifest を正規化（YAML → キーをソートした JSON）してハッシュし、`~/.zem/workspaces/ws-<16 桁>/` とする。中身が同じ manifest どうしだけが workspace を共有する。
+4. **workspace を作る**（無ければ）。`manifest/west.yml` に固定済み manifest を書き、`west init -l manifest` → `west update --narrow -o=--depth=1`。
+   そのあと `west manifest --freeze --active-only` の出力で `manifest/west.yml` を置き換える（§3.2）。
+   **既存の workspace には `west update` を二度とかけない**（`zem sync --update` は固定し直すので、別の鍵になる）。今の「Zephyr のリビジョンごとに作り、モジュールを足していき、`project-filter` で絞る」仕組みはなくす。
+5. **ボードを解決する**。探す場所は Zephyr のツリー、プロジェクトの `boards/`、各モジュールの `board_root`。
+   - モジュールの `board_root` は、`zephyr/module.yml`（または `.yaml`）の `build.settings.board_root` から読む（モジュールのディレクトリからの相対パス）。今は未対応なので対応する。
+   - `west build` には、プロジェクトの `boards/` だけを `BOARD_ROOT` で渡す。モジュールの `board_root` は Zephyr のビルドが自分で拾う。
+   - モジュールの `soc_root` にある独自 SoC は、ベンダー判定（`soc/<dir>`）の対象外で v1 では未対応。エラー文言で案内する。
+6. **Python**。Zephyr の requirements に加えて、各モジュールの `module.yml` の `package-managers.pip.requirement-files` と、`[python].requirements` を入れる。
+7. **SDK**。`SDK_VERSION`（または `[sdk].version`）に従い、ボードのツールチェーンと `[sdk].toolchains` だけを入れる。
+8. **blob**。`[blobs].accept` に書いたモジュールだけを `west blobs fetch <name> --auto-accept` で取得する。ボードのベンダーが blob を要するモジュール（`blob_modules`）が `accept` にない場合は警告する。
+9. **project の状態を書く**。`zem.lock`、`state.json`、`.zem/west-config`、activate スクリプト、レジストリ。
+
+### 2.6 `zem.lock` v2
+
+```toml
+# Generated by `zem sync`. Commit this file; do not edit it by hand.
+
+version = 2
+
+[manifest]
+sha256 = "…"                 # プロジェクトの west.yml のバイト列の sha256
+
+[[projects]]
+name = "zephyr"
+url = "https://github.com/zephyrproject-rtos/zephyr"
+commit = "…"
+
+[[projects]]
+name = "hal_espressif"
+url = "https://github.com/zephyrproject-rtos/hal_espressif"
+commit = "…"
+
+[sdk]
+version = "0.17.4"
+toolchains = ["riscv64-zephyr-elf"]
+
+[python]
+version = "3.12"
+packages = ["west==1.5.0", "…"]
+```
+
+- `projects` は、解決した manifest の有効なプロジェクトすべて（`zephyr` を含む）を名前順に並べる。
+- `--locked` の意味は「**west.yml を解決した結果がロックと一致すること**」。つまり、west.yml の sha256、プロジェクト一覧（name・url・commit）、SDK、Python のすべてが一致しなければエラーにする。
+- `--locked` でない sync も、west.yml の sha256 がロックと同じなら、ロックの commit を使ってブランチを固定する（ネットワークに出ずに再現する。§3.2）。
+
+### 2.7 `state.json`
+
+- 設定ハッシュは `zem.toml` と `west.yml` の両方のバイト列から作る。
+- どちらかが変わっていたら、`zem west` / `run` / `shell` / `env` は止まって `zem sync` を促す（今の zem.toml と同じ扱い）。
+- `modules` には、解決した有効なプロジェクトすべて（名前 → パス）を記録する。project-filter がなくなるので、workspace のプロジェクト＝このプロジェクトのモジュールになる。
+
+### 2.8 プロジェクトの west 設定（`.zem/west-config`）
+
+`WEST_CONFIG_LOCAL` で使う点は今と同じ。`[manifest] path = manifest`、`file = west.yml` は残し、`project-filter` はなくす。
+
+### 2.9 T3 構成
+
+ローカルの west.yml から会社の manifest リポジトリを `import` すれば表せる。zem 側に特別な設定は設けない。
+
+```yaml
+manifest:
+  projects:
+    - name: company-manifest
+      url: git@github.com:acme/zephyr-manifest
+      revision: main
+      import: true
+```
+
+### 2.10 git の認証
+
+git の認証に必要な環境変数は、strict モードでも通す。
+
+- Unix / Windows 共通: `SSH_AUTH_SOCK`（Unix はすでに許可済み）、`GIT_SSH`、`GIT_SSH_COMMAND`、`GIT_ASKPASS`、`SSH_ASKPASS`、`SSH_ASKPASS_REQUIRE`、`GIT_TERMINAL_PROMPT`、`GCM_*`（Git Credential Manager）
+- `HOME` / `USERPROFILE` はすでに許可済みなので、`~/.ssh` と `~/.gitconfig`（credential helper、`url.<base>.insteadOf`）はそのまま効く。
+- `GIT_CONFIG_GLOBAL` / `GIT_CONFIG_*` は、ユーザーの git 設定を差し替えるために使われることがあるため通す。`GIT_DIR` や `GIT_WORK_TREE` は west の動作を壊すため、denylist モードでも除外する。
+
+## 3. 未決事項の調査結果と決定案
+
+調査には west v1.5.0 を使い、ローカルの git リポジトリ（`file://`）で挙動を確かめた。
+
+### 3.1 workspace の置き場所と self-import
+
+**west の前提**: manifest リポジトリ（`manifest.path`）が workspace（topdir）の中にあること。
+
+**比べた案**:
+
+| 案 | 内容 | 結果 |
+|---|---|---|
+| A. プロジェクトの親を topdir にする（本来の T2） | `my-app/../.west/` | プロジェクトの外を汚し、共有もできない。不採用 |
+| B. `~/.zem/workspaces/<hash>/manifest` をプロジェクトへの symlink にする | self-import と `west-commands` がそのまま動く | 同じハッシュの別プロジェクトと共有したとき、symlink がどちらか一方を指してしまう。Windows では symlink に権限が要る。不採用 |
+| **C. 単一ファイルの west.yml を `~/.zem` 側にコピーする** | `manifest/` は git リポジトリでなくてよい（今の zem と同じ。`west init -l` は通る） | **採用** |
+
+**C の制約（v1）**:
+
+- **`self.import`（self-import、submanifest）はエラーにする。** 「v1 は未対応。参照先のファイルを別のリポジトリに置き、プロジェクトとして `import` する」と案内する。
+  理由: コピーした west.yml からは、リポジトリ内の別ファイルが見えない。参照先もコピーする方法はあるが、ディレクトリ指定や `file:` 指定などの書き方が多く、ハッシュにも含める必要がある。完全対応はスコープ外とする。
+- **`self.west-commands` は警告して無視する。** 拡張コマンドのスクリプトはリポジトリ内にあり、コピーした manifest からは参照できない。
+  確かめたところ、指定先が存在しなくても west はエラーにしない（`west help` も通常どおり動く）。そのため、凍結した manifest からは `west-commands` を削る。
+- **`self.path` は無視する**（常に `manifest` に書く）。
+- **`zephyr` という名前のプロジェクトがない west.yml はエラーにする**（ZEPHYR_BASE が決まらないため）。
+
+### 3.2 リビジョンの固定（`west manifest --freeze` 相当）と workspace の鍵
+
+**調べたこと**:
+- `west manifest --freeze` は、import を展開した**平らな**プロジェクト一覧を、リビジョンを SHA にして出力する。ただし、すべてのプロジェクトがクローン済みでなければ失敗する。
+  つまり、freeze の結果を、クローンする前の workspace の鍵には使えない。
+- group-filter で無効になったプロジェクトがあると `--freeze` は「uncloned」で失敗するが、`--active-only` を付ければ通る。
+- `--narrow -o=--depth=1` で、ブランチの先端ではない SHA も取得できた（`file://`。protocol v2）。GitHub でも取得できる（今の zem もこの方法で動いている）。
+
+**決定案（二段階で固定する）**:
+
+1. **トップレベルの固定**（クローンの前）: プロジェクトの west.yml にある各プロジェクトについて、URL（`url`、または `remote` の `url-base` と `repo-path`/`name`）とリビジョン（`revision`、`defaults.revision`、どちらもなければ west の既定値 `master`）を求める。
+   - 40 桁の SHA → そのまま使う。
+   - それ以外で、`zem.lock` の `manifest.sha256` が west.yml と一致する → ロックにある同じ名前の commit で置き換える（ネットワークに出ない）。
+   - それ以外 → `git ls-remote <url> refs/heads/<rev> refs/tags/<rev>` を実行する。ブランチなら SHA に置き換え、タグならタグ名のまま残す（タグは動かないものとして扱う。動いた場合は、ロックの commit との比較で検出する）。
+   - `zem sync --update` はロックを使わず、必ず ls-remote する。
+   - 書き換えは YAML の値（`serde_yaml_ng::Value`）に対して行う。知らないキー（`groups`、`userdata`、`submodules`、`clone-depth` など）は、そのまま残す。
+2. **鍵**: 固定済み manifest を正規化（キーをソートした JSON）し、`"zem-workspace-v2"`、固定済み manifest、ロックの上書き一覧（次の 3.）を連結したものの sha256 の先頭 16 桁を鍵にする。コメントや書式だけが違う west.yml どうしも共有できる。
+3. **全体の固定**（クローンの後）: `west manifest --freeze --active-only` の結果で `manifest/west.yml` を置き換える。
+   これで workspace の中身は SHA で完全に決まり、import 先の manifest がブランチを指していても、あとから動かない。
+   さらに、west.yml の sha256 がロックと一致する場合は、凍結した一覧のうちロックと名前と URL が一致するプロジェクトの commit をロックの値に置き換え、変わったものがあればもう一度 `west update` する。
+   これにより、import 先がブランチを指している場合も、ロックどおりに再現できる。
+
+**残る注意点**: 同じ west.yml でもロックのないプロジェクトどうしでは、import 先のブランチの位置は、最初にその workspace を作った時点のものになる（以降は固定）。Zephyr 本体の west.yml はすべて SHA かタグなので、通常の構成では問題にならない。
+
+### 3.3 共有 workspace での `west update` の直打ち
+
+`zem west update`（と `zem west init`）は **zem が止める**:
+
+```
+error: `west update` is managed by zem
+  edit west.yml and run `zem sync` (or `zem sync --update` to move branches forward)
+```
+
+理由:
+- workspace の `manifest/west.yml` は凍結済みなので、`west update` は通常は何も起こさない。しかし、`--rebase` や `-k` などのオプションを付けると、共有している他のプロジェクトのチェックアウトを変えてしまう。
+- プロジェクトの west.yml を書き換えたあとの `west update` は、そもそも設定ハッシュの不一致で止まる（§2.7）。そのため、利用者が期待する「west.yml の変更を反映する」には、どの道 sync が必要になる。
+
+zem を通さない素の `west` は、zem の workspace を知らないので、対策は要らない。
+モジュールを編集しながら開発したい場合は、共有 workspace のチェックアウトを直接いじらず、プロジェクト内に置いて `ZEPHYR_EXTRA_MODULES`（`[build].cmake_args`）で渡すよう README で案内する。
+共有 workspace のチェックアウトを変更すると、同じ workspace を使う他のプロジェクトにも影響する。そのことも README に明記する。
+
+### 3.4 浅い取得
+
+- 既定は今と同じ `west update --narrow -o=--depth=1`。凍結後はすべて SHA なので、`--narrow` で必要なコミットだけを取る。
+- 浅い SHA 取得を拒否するサーバー（`uploadpack.allowReachableSHA1InWant` が無効な自前の git サーバーなど）では、エラーになったら一度だけ `--narrow` と depth を外した `west update` で再試行する（west がブランチとタグをすべて取得し、その中から SHA を探す）。
+- west.yml に `clone-depth` が書かれていれば、west がそれに従う（zem は手を出さない）。
+- 浅い取得をやめる設定（`[sync].shallow = false` など）は、v1 では設けない。要望が出たら足す。
+
+### 3.5 Python の既定バージョン
+
+**3.12 のままにする。** 理由は次のとおり。
+- uv が Python を用意するので、ホストに入っている Python の版には左右されない。
+- Zephyr 4.x の最低要件（3.10）を満たしている。
+- 3.13 以降では、`pyocd` の依存などで wheel が揃っていないものが残る可能性がある。3.12 は、v0.3.x の実機確認で動作を確かめた実績がある。
+
+## 4. 懸念
+
+1. **ディスク使用量**: 中身が違う manifest ごとに、workspace を丸ごと持つ（Zephyr は浅い取得でも数百 MB）。west.yml にモジュールを 1 つ足すだけで、Zephyr ごと取得し直すことになる。
+   v1 はこれを受け入れる（git オブジェクトの共有はスコープ外）。将来の候補は、west の `--name-cache`（既存の workspace から `git clone` する。初回のセットアップでしか使わず、あとに依存を残さない）。
+   `zem cache gc` が、どのプロジェクトからも参照されない workspace を消すことが前提になる。
+2. **ls-remote の分のネットワーク**: ロックがないか、west.yml が変わったときは、ブランチやタグのプロジェクトごとに ls-remote する。private リポジトリでは、ここで初めて認証エラーが出ることがある。エラー文言で、どのプロジェクトの URL かを示す。
+3. **west のバージョン**: `--freeze --active-only` を使うので、共有の west venv に入れる west の最低バージョンを固定する（例: `west>=1.2`。実装時に確認する）。今は、版を指定せずに最新を入れている。
+4. **プロジェクトの名前の衝突**: 2 つのプロジェクトが同じ鍵になるのは中身が同じときだけなので、名前の衝突は起こらない（今の project-filter 方式の問題は解消する）。
+5. **meetup のデモ**: 開発中のバイナリは `target/debug/zem` だけを使い、テストでは必ず `ZEM_HOME` をスクラッチのディレクトリに向ける。`cargo install` はしない。
+
+## 5. 実装のステップ（stacked PR）
+
+各ステップで `cargo fmt` / `cargo clippy` / `cargo test` と、XIAO ESP32C3 での実機確認（`zem init` → `sync` → `zem west build` → `zem west flash` → `Hello World! xiao_esp32c3/esp32c3`）を行う。
+ブランチは `west-yml/<n>-<name>` とし、base は前のステップのブランチにする。
+
+| # | ブランチ | 内容 | 追加の実機確認 |
+|---|---|---|---|
+| 0 | `west-yml/design` | この設計メモ | — |
+| 1 | `west-yml/1-core` | 新しい `zem.toml` の型（`[blobs].accept`、`build_tools`、`requirements`、`[sdk].toolchains`）。west.yml の読み込みと検証（§3.1）、トップレベルの固定、正規化、鍵（§3.2）。`WorkspaceStore` の作り直し（凍結、ロックによる上書き、再 update、project-filter の削除）。`zem.lock` v2、`state.json` のハッシュに west.yml を追加、`--locked` の新しい定義。HAL の警告（§2.4）。`[blobs].accept` の取得（検証は 3 で）。`zem init` が west.yml を書く（HAL は浅い部分クローンで解決） | 既存の T2 風 west.yml（ブランチ指定を含む）で sync、`--locked` の一致と不一致 |
+| 2 | `west-yml/2-modules` | モジュールの `board_root` によるボードの解決、`module.yml` の pip requirements、`[python].requirements` | ローカルに作った private 相当のリポジトリ（`zephyr/module.yml`、`board_root`、requirements を持つ）を west.yml に追加。`hal_espressif` を fork 相当のローカルリポジトリに差し替え |
+| 3 | `west-yml/3-guards` | `[blobs].accept` の検証、`zem west update` / `init` の阻止、浅い取得の再試行、git 認証の環境変数、旧 `zem.toml` のヒント | strict モードで SSH の private リポジトリ相当（`GIT_SSH_COMMAND`）を取得 |
+| 4 | `west-yml/4-cleanup` | `zem cache gc` と `zem doctor` の追従（`ws-<hash>`、zephyr-index キャッシュ）、README と CHANGELOG | gc で古い workspace が消えること |
+
+各 PR の本文には、テスト計画と実機での結果を書く。レビューは、差分とリポジトリだけを渡した中立な子セッションに依頼する。
+マージとリリースは、ユーザーの指示があるまで行わない。
