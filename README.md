@@ -217,7 +217,7 @@ configuration (`.zem/west-config`, through `WEST_CONFIG_LOCAL`) with:
 
 - `build.board` — the board from `zem.toml`, as `zem sync` resolved it (with the default CPU cluster added)
 - `build.dir-fmt` — `<project>/build`, so `west flash` and `west espressif monitor` find the build too (the build
-  directory is fixed; use `west build -d <dir>` to build elsewhere)
+  directory is fixed; use `west build -d <dir>` to build elsewhere and `west flash -d <dir>` to flash that build)
 - `build.cmake-args` — a Zephyr cache directory inside `~/.zem` and the settings that keep CMake from picking up
   another Zephyr or SDK
 
@@ -234,7 +234,8 @@ Use `zem sync`, not `west update` (`zem west update` and `zem west init` refuse 
 `zem shell` or `zem run` is not checked): edit west.yml and sync. The workspace is shared with every project whose
 manifest is the same, so changes to its checkouts affect them too. To work on a module while you build, keep it in
 your repository and pass it with `zem west build -- -DZEPHYR_EXTRA_MODULES=/path/to/module`, or set it for every
-build with `[env.set] ZEPHYR_EXTRA_MODULES = "/path/to/module"`.
+build with `[env.set] ZEPHYR_EXTRA_MODULES = "/path/to/module"`
+(after changing it, rebuild with `zem west build -p`: an existing CMake cache keeps the old value).
 
 ### Your own west.yml
 

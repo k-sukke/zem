@@ -98,8 +98,8 @@ impl Session {
     }
 
     /// Rewritten on every open, so it follows zem.toml and the project's current location.
-    /// `west build` reuses an existing CMake cache (board, module list) unless told
-    /// otherwise, so a changed config drops the cache to force a reconfigure.
+    /// `west build` reuses an existing CMake cache (board, board roots) unless told
+    /// otherwise, so a changed west config drops the cache (settings outside it, such as `[env]`, do not) to force a reconfigure.
     fn write_west_config(&self) -> Result<()> {
         let text = west_config::render(&WestConfigInputs {
             board: &self.state.target.board,
