@@ -155,14 +155,18 @@ board = "esp32_devkitc"     # qualified names (e.g. esp32s3_devkitc/esp32s3/proc
 [blobs]
 accept = ["hal_espressif"]  # modules whose binary blob licenses you accept
 
-# [python]
-# version = "3.12"
-# requirements = ["requirements.txt"]   # the project's own requirements files
-# build_tools = "venv"                  # cmake and ninja from the venv ("host": from PATH)
+[sdk]
+# "auto" follows SDK_VERSION of the selected Zephyr.
+version = "auto"
+# Installed in addition to the board's.
+toolchains = []
 
-# [sdk]
-# version = "auto"           # follows zephyr/SDK_VERSION
-# toolchains = []            # in addition to the board's
+[python]
+version = "3.12"
+# cmake and ninja come from the venv ("host": from PATH).
+build_tools = "venv"
+# The project's own requirements files.
+requirements = []
 ```
 
 In a directory that already has a `west.yml` (an existing west project), `zem init` keeps it as it is and only

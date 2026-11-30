@@ -27,8 +27,8 @@
 - 「設定が変わったら CMake キャッシュを捨てる」処理（`Session::write_west_config`）は残した。トリガーは board、board root、
   west の場所などで、`cmake_args` がなくなっても必要。
 - **doctor** は `build/` 決め打ちで `zephyr/runners.yaml` を探し、見つからなければ「not built yet」の Info で検査を飛ばす（現行挙動のまま、変更なし）。
-- **テンプレート**: `zem init` が書く zem.toml は `[target]`（と、段階 2 で消えるまでの `[blobs]`）だけにした。
-  `[sdk]` / `[python]` / `[env.set]` は既定値を書かず、コメントで例示する。
+- **テンプレート**: `zem init` が書く zem.toml は `[target]`（と、段階 2 で消えるまでの `[blobs]`）、`[sdk]`、`[python]` にした。
+  `[sdk]` / `[python]` は zem が管理するホストツールなので、再現性のため既定値を実値で書く（値は `Default` と同じ定数・メソッドから作り、二重管理しない）。`[env]` は既定が空なので `[env.set]` をコメントで例示するだけ。
 
 ### 変更点
 
