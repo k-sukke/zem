@@ -17,7 +17,6 @@ pub struct WestConfigInputs<'a> {
     pub user_cache_dir: &'a Path,
     /// Passed as `BOARD_ROOT`; Zephyr does not search the application directory on its own.
     pub board_roots: &'a [PathBuf],
-    pub cmake_args: &'a [String],
 }
 
 pub fn render(c: &WestConfigInputs<'_>) -> String {
@@ -36,7 +35,6 @@ pub fn render(c: &WestConfigInputs<'_>) -> String {
             .collect();
         cmake_args.push(format!("-DBOARD_ROOT={}", roots.join(";")));
     }
-    cmake_args.extend(c.cmake_args.iter().cloned());
     let cmake_args: Vec<String> = cmake_args.iter().map(|a| shell_quote(a)).collect();
 
     let dir_fmt = c
@@ -94,14 +92,12 @@ mod tests {
 
     #[test]
     fn renders_project_scoped_config() {
-        let cmake = ["-DCONF_FILE=prj.conf".to_string(), "-DNAME=a b".to_string()];
         let text = render(&WestConfigInputs {
             board: "esp32s3_devkitc/esp32s3/procpu",
             zephyr_base: Path::new("/zh/workspaces/ws-1/zephyr"),
             build_dir: Path::new("/p/100%/{x}/build"),
             user_cache_dir: Path::new("/zh/cache/zephyr"),
             board_roots: &[],
-            cmake_args: &cmake,
         });
         assert!(!text.contains("project-filter"), "{text}");
         assert!(text.contains("base = /zh/workspaces/ws-1/zephyr\n"));
@@ -109,7 +105,7 @@ mod tests {
         assert!(text.contains("dir-fmt = /p/100%%%%/{{x}}/build\n"));
         assert!(text.contains(
             "cmake-args = -DUSER_CACHE_DIR=/zh/cache/zephyr \
-             -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCONF_FILE=prj.conf '-DNAME=a b'\n"
+             -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF\n"
         ));
     }
 
@@ -141,7 +137,6 @@ mod tests {
             build_dir: Path::new("/p/app/build"),
             user_cache_dir: Path::new("/zh/cache"),
             board_roots: &roots,
-            cmake_args: &[],
         });
         assert!(
             text.contains(" '-DBOARD_ROOT=/p/app;/p/shared boards'\n"),
@@ -151,20 +146,18 @@ mod tests {
 
     #[test]
     fn percent_survives_wests_reads() {
-        let cmake = ["-DX=50%".to_string()];
         let text = render(&WestConfigInputs {
             board: "b",
             zephyr_base: Path::new("/z/100%"),
             build_dir: Path::new("/p/100%/build"),
             user_cache_dir: Path::new("/zh/%cache"),
             board_roots: &[],
-            cmake_args: &cmake,
         });
         let legacy = |key| interpolate(&interpolate(value(&text, key)).unwrap()).unwrap();
         assert_eq!(legacy("dir-fmt"), "/p/100%/build");
         assert_eq!(
             legacy("cmake-args"),
-            "'-DUSER_CACHE_DIR=/zh/%cache' -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF '-DX=50%'"
+            "'-DUSER_CACHE_DIR=/zh/%cache' -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF"
         );
         for key in ["path", "file", "base"] {
             assert!(interpolate(value(&text, key)).is_some(), "{key}");

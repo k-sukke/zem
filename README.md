@@ -155,14 +155,10 @@ board = "esp32_devkitc"     # qualified names (e.g. esp32s3_devkitc/esp32s3/proc
 [blobs]
 accept = ["hal_espressif"]  # modules whose binary blob licenses you accept
 
-[python]
-version = "3.12"
+# [python]
+# version = "3.12"
 # requirements = ["requirements.txt"]   # the project's own requirements files
 # build_tools = "venv"                  # cmake and ninja from the venv ("host": from PATH)
-
-[build]
-dir = "build"
-# cmake_args = ["-DEXTRA_CONF_FILE=debug.conf"]
 
 # [sdk]
 # version = "auto"           # follows zephyr/SDK_VERSION
@@ -216,8 +212,10 @@ arguments through unchanged. zem does not wrap or translate west commands; inste
 configuration (`.zem/west-config`, through `WEST_CONFIG_LOCAL`) with:
 
 - `build.board` — the board from `zem.toml`, as `zem sync` resolved it (with the default CPU cluster added)
-- `build.dir-fmt` — `[build].dir`, so `west flash` and `west espressif monitor` find the build too
-- `build.cmake-args` — `[build].cmake_args`, plus a Zephyr cache directory inside `~/.zem`
+- `build.dir-fmt` — `<project>/build`, so `west flash` and `west espressif monitor` find the build too (the build
+  directory is fixed; use `west build -d <dir>` to build elsewhere)
+- `build.cmake-args` — a Zephyr cache directory inside `~/.zem` and the settings that keep CMake from picking up
+  another Zephyr or SDK
 
 The same configuration applies to plain `west` inside `zem shell` or after `eval "$(zem env)"`. Run `west build`
 there from the project root, since west treats the current directory as the application. The file is regenerated
@@ -231,7 +229,8 @@ ESPTOOL_PORT = "/dev/cu.usbserial-10"
 Use `zem sync`, not `west update` (`zem west update` and `zem west init` refuse to run; plain `west` inside
 `zem shell` or `zem run` is not checked): edit west.yml and sync. The workspace is shared with every project whose
 manifest is the same, so changes to its checkouts affect them too. To work on a module while you build, keep it in
-your repository and pass it with `cmake_args = ["-DZEPHYR_EXTRA_MODULES=/path/to/module"]` instead.
+your repository and pass it with `zem west build -- -DZEPHYR_EXTRA_MODULES=/path/to/module`, or set it for every
+build with `[env.set] ZEPHYR_EXTRA_MODULES = "/path/to/module"`.
 
 ### Your own west.yml
 
@@ -310,7 +309,7 @@ Ctrl+]: on Windows, Ctrl+C reaches the monitor as an interrupt, which it forward
 
 > **Upgrading from zem 0.3:** `zem.toml`, `zem.lock` and `.zem/state.json` from 0.3 are not read. Run
 > `zem init --force --board <board>`, which replaces `zem.toml` and writes a `west.yml` unless one exists, then
-> `zem sync`. Copy settings such as `[env]` or `[build].cmake_args` from the old `zem.toml` by hand.
+> `zem sync`. Copy settings such as `[env]` from the old `zem.toml` by hand.
 
 ## Commands
 

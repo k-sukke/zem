@@ -17,11 +17,16 @@ board = {board}
 # Modules whose binary blob licenses you accept; only their blobs are fetched.
 accept = [{blobs}]
 
-[python]
-version = "3.12"
+# [sdk]
+# version = "auto"          # follows zephyr/SDK_VERSION
+# toolchains = []           # in addition to the board's
 
-[build]
-dir = "build"
+# [python]
+# version = "3.12"
+# requirements = ["requirements.txt"]
+
+# [env.set]
+# ESPTOOL_PORT = "/dev/cu.usbserial-10"
 "#,
         board = quote(p.board),
         blobs = blobs.join(", "),

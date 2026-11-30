@@ -19,8 +19,6 @@ pub struct ZemConfig {
     #[serde(default)]
     pub python: Python,
     #[serde(default)]
-    pub build: Build,
-    #[serde(default)]
     pub env: EnvConfig,
 }
 
@@ -111,22 +109,6 @@ impl BuildTools {
         match self {
             BuildTools::Venv => "venv",
             BuildTools::Host => "host",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct Build {
-    pub dir: RelPath,
-    pub cmake_args: Vec<String>,
-}
-
-impl Default for Build {
-    fn default() -> Self {
-        Build {
-            dir: RelPath::from_static("build"),
-            cmake_args: Vec::new(),
         }
     }
 }

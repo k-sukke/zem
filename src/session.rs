@@ -13,6 +13,8 @@ use crate::project::west_config::{self, WestConfigInputs};
 use crate::project::{ProjectDir, ProjectState, STATE_SCHEMA};
 use crate::store::sdk;
 
+const BUILD_DIR: &str = "build";
+
 pub struct Session {
     pub loaded: LoadedConfig,
     pub home: ZemHome,
@@ -86,8 +88,9 @@ impl Session {
         crate::store::venv::west_bin(&self.state.venv.path)
     }
 
+    /// Fixed: pass `west build -d` to build elsewhere.
     pub fn build_dir(&self) -> PathBuf {
-        self.config().build.dir.to_path(self.project.root())
+        self.project.root().join(BUILD_DIR)
     }
 
     pub fn west_config_path(&self) -> PathBuf {
@@ -95,7 +98,7 @@ impl Session {
     }
 
     /// Rewritten on every open, so it follows zem.toml and the project's current location.
-    /// `west build` reuses an existing CMake cache (board, cmake-args, module list) unless told
+    /// `west build` reuses an existing CMake cache (board, module list) unless told
     /// otherwise, so a changed config drops the cache to force a reconfigure.
     fn write_west_config(&self) -> Result<()> {
         let text = west_config::render(&WestConfigInputs {
@@ -110,7 +113,6 @@ impl Session {
                 .iter()
                 .map(|r| r.to_path(self.project.root()))
                 .collect::<Vec<_>>(),
-            cmake_args: &self.config().build.cmake_args,
         });
         let path = self.west_config_path();
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
