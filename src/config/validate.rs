@@ -73,10 +73,6 @@ pub fn validate(cfg: &ZemConfig) -> Result<()> {
     if boards.is_empty() {
         problems.push("[target].boards is empty; list at least one board".to_string());
     }
-    // Several boards are accepted by the format but not provisioned yet.
-    if boards.len() > 1 {
-        problems.push("[target].boards: more than one board is not supported yet".to_string());
-    }
     let mut seen = std::collections::BTreeSet::new();
     for board in boards {
         if !seen.insert(board.trim()) {
@@ -218,7 +214,8 @@ mod tests {
             other => panic!("unexpected: {other:?}"),
         };
         assert!(problem(&[]).contains("is empty"));
-        assert!(problem(&["a", "b"]).contains("not supported yet"));
+        assert!(validate(&with_boards(&["a", "b", "c"])).is_ok());
+        assert!(problem(&["a", "b", "a"]).contains("more than once"));
         assert!(problem(&["a", " a "]).contains("more than once"));
         assert!(validate(&with_boards(&[""])).is_err());
         assert!(validate(&with_boards(&["a"])).is_ok());

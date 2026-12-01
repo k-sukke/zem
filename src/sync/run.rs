@@ -61,6 +61,11 @@ impl Steps {
         );
     }
 
+    /// One line of a step that reports several (a board each); `done` ends the step.
+    fn item(&self, detail: impl AsRef<str>) {
+        eprintln!("      {} {}", style("✓").green(), detail.as_ref());
+    }
+
     fn done(&self, detail: impl AsRef<str>) {
         eprintln!(
             "      {} {} {}",
@@ -302,6 +307,64 @@ fn missing_board_modules(target: &ResolvedTarget, ws: &WorkspaceState) -> Vec<St
         .collect()
 }
 
+/// Every declared board, each looked up on its own. One that cannot be resolved fails the
+/// sync; with several boards the error says which.
+fn resolve_boards(
+    zephyr_base: &Path,
+    roots: &[PathBuf],
+    boards: &[String],
+    zephyr_revision: &str,
+) -> Result<Vec<ResolvedTarget>> {
+    boards
+        .iter()
+        .map(|board| {
+            board_yml::resolve(zephyr_base, roots, board, zephyr_revision).map_err(|source| {
+                if boards.len() > 1 {
+                    ZemError::BoardResolve {
+                        board: board.clone(),
+                        source,
+                    }
+                } else {
+                    source.into()
+                }
+            })
+        })
+        .collect()
+}
+
+/// The SDK toolchains for these boards (each board's list, in order) and `[sdk].toolchains`,
+/// each once.
+fn sdk_toolchains(per_board: &[&[String]], extra: &[String]) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for tc in per_board.iter().flat_map(|t| t.iter()).chain(extra) {
+        if !all.contains(tc) {
+            all.push(tc.clone());
+        }
+    }
+    all
+}
+
+/// What the Board step shows for one board: where it was found.
+fn board_detail(
+    target: &ResolvedTarget,
+    module_roots: &[(String, PathBuf)],
+    zephyr_base: &Path,
+    project_root: &Path,
+) -> String {
+    let mut detail = format!("{} ({} / {})", target.board, target.soc, target.arch);
+    if let Some((project, _)) = module_roots
+        .iter()
+        .find(|(_, root)| target.board_dir.starts_with(root))
+    {
+        detail.push_str(&format!(", from module {project}"));
+    } else if !target.board_dir.starts_with(zephyr_base) {
+        let dir = &target.board_dir;
+        let shown = dir.strip_prefix(project_root).unwrap_or(dir);
+        detail.push_str(&format!(", custom board in {}", shown.display()));
+    }
+    detail
+}
+
 /// A workspace whose new projects are shared through `home`'s checkouts.
 fn workspace_store<'a>(
     home: &'a ZemHome,
@@ -504,30 +567,23 @@ fn run_steps(
         .find(|p| p.name == ZEPHYR_PROJECT)
         .map(|p| short(&p.revision).to_string())
         .unwrap_or_else(|| "(imported)".to_string());
-    let target = board_yml::resolve(
-        &ws.zephyr_base,
-        &root_paths,
-        &plan.boards[0], /* plan() validated: at least one */
-        &zephyr_revision,
-    )?;
-    let mut board_detail = format!("{} ({} / {})", target.board, target.soc, target.arch);
-    if let Some((project, _)) = module_roots
-        .iter()
-        .find(|(_, root)| target.board_dir.starts_with(root))
-    {
-        board_detail.push_str(&format!(", from module {project}"));
-    } else if !target.board_dir.starts_with(&ws.zephyr_base) {
-        let dir = &target.board_dir;
-        let shown = dir.strip_prefix(&loaded.root).unwrap_or(dir);
-        board_detail.push_str(&format!(", custom board in {}", shown.display()));
+    let targets = resolve_boards(&ws.zephyr_base, &root_paths, &plan.boards, &zephyr_revision)?;
+    for (i, target) in targets.iter().enumerate() {
+        let detail = board_detail(target, &module_roots, &ws.zephyr_base, &loaded.root);
+        if i + 1 == targets.len() {
+            steps.done(detail);
+        } else {
+            steps.item(detail);
+        }
     }
-    steps.done(board_detail);
-    for module in missing_board_modules(&target, &ws) {
-        steps.warn(format!(
-            "board {} usually needs {module}, which west.yml does not include; add it to \
-             `import: name-allowlist:` of the zephyr project in west.yml",
-            target.board
-        ));
+    for target in &targets {
+        for module in missing_board_modules(target, &ws) {
+            steps.warn(format!(
+                "board {} usually needs {module}, which west.yml does not include; add it to \
+                 `import: name-allowlist:` of the zephyr project in west.yml",
+                target.board
+            ));
+        }
     }
 
     steps.begin("Python requirements");
@@ -563,12 +619,13 @@ fn run_steps(
 
     let sdk_version = sdk::resolve_version(&cfg.sdk.version, &ws.zephyr_base)?;
     pins.verify("SDK version", pins.sdk.as_deref(), &sdk_version)?;
-    let mut toolchains = target.toolchains.clone();
-    for extra in &cfg.sdk.toolchains {
-        if !toolchains.contains(extra) {
-            toolchains.push(extra.clone());
-        }
-    }
+    let toolchains = sdk_toolchains(
+        &targets
+            .iter()
+            .map(|t| t.toolchains.as_slice())
+            .collect::<Vec<_>>(),
+        &cfg.sdk.toolchains,
+    );
     pins.verify(
         "SDK toolchains",
         pins.toolchains.as_ref().map(|t| t.join(", ")).as_deref(),
@@ -680,13 +737,16 @@ fn run_steps(
         zem_version: env!("CARGO_PKG_VERSION").to_string(),
         config_hash: loaded.content_hash.clone(),
         zem_home: home.root().to_path_buf(),
-        targets: vec![TargetState {
-            board: target.board.clone(),
-            soc: target.soc.to_string(),
-            arch: target.arch,
-            toolchains: toolchains.clone(),
-            board_roots: board_roots.clone(),
-        }],
+        targets: targets
+            .iter()
+            .map(|target| TargetState {
+                board: target.board.clone(),
+                soc: target.soc.to_string(),
+                arch: target.arch,
+                toolchains: sdk_toolchains(&[target.toolchains.as_slice()], &cfg.sdk.toolchains),
+                board_roots: board_roots.clone(),
+            })
+            .collect(),
         workspace: StoreRef {
             key: ws_name.clone(),
             path: ws_dir.clone(),
@@ -779,6 +839,67 @@ mod tests {
             blob_licenses: Vec::new(),
             blob_description: None,
         }
+    }
+
+    fn boards(names: &[&str]) -> Vec<String> {
+        names.iter().map(|b| b.to_string()).collect()
+    }
+
+    #[test]
+    fn all_boards_resolve_in_declared_order() {
+        let tree = crate::board::fixtures::zephyr_tree();
+        let targets = resolve_boards(
+            tree.path(),
+            &[],
+            &boards(&["rpi_pico", "esp32c3_devkitm"]),
+            "v4.2.0",
+        )
+        .unwrap();
+        let names: Vec<&str> = targets.iter().map(|t| t.board.as_str()).collect();
+        assert_eq!(names, ["rpi_pico", "esp32c3_devkitm"]);
+    }
+
+    #[test]
+    fn a_board_that_does_not_resolve_is_named_in_the_error() {
+        let tree = crate::board::fixtures::zephyr_tree();
+        let err = resolve_boards(
+            tree.path(),
+            &[],
+            &boards(&["esp32c3_devkitm", "no_such_board"]),
+            "v4.2.0",
+        )
+        .unwrap_err();
+        assert!(matches!(&err, ZemError::BoardResolve { board, .. } if board == "no_such_board"));
+        assert!(err.to_string().contains("no_such_board"));
+        use miette::Diagnostic;
+        assert_eq!(err.code().unwrap().to_string(), "zem::board::resolve");
+        assert!(err.diagnostic_source().is_some());
+        // One board: the error is the board's own, as before.
+        let err =
+            resolve_boards(tree.path(), &[], &boards(&["no_such_board"]), "v4.2.0").unwrap_err();
+        assert!(matches!(err, ZemError::Board(_)));
+    }
+
+    #[test]
+    fn toolchains_are_the_union_in_board_order_plus_extras() {
+        let a = vec!["riscv64-zephyr-elf".to_string()];
+        let b = vec![
+            "xtensa-esp32s3-zephyr-elf".to_string(),
+            "riscv64-zephyr-elf".to_string(),
+        ];
+        let extra = vec![
+            "arm-zephyr-eabi".to_string(),
+            "riscv64-zephyr-elf".to_string(),
+        ];
+        assert_eq!(
+            sdk_toolchains(&[&a, &b], &extra),
+            [
+                "riscv64-zephyr-elf",
+                "xtensa-esp32s3-zephyr-elf",
+                "arm-zephyr-eabi"
+            ]
+        );
+        assert_eq!(sdk_toolchains(&[&a], &[]), a);
     }
 
     #[test]

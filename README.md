@@ -150,7 +150,9 @@ manifest:
 
 ```toml
 [target]
-boards = ["esp32_devkitc"]     # qualified names (e.g. esp32s3_devkitc/esp32s3/procpu) also work
+# qualified names (e.g. esp32s3_devkitc/esp32s3/procpu) also work. With several boards sync prepares
+# all of them; pick one with `zem west build -b <board>`.
+boards = ["esp32_devkitc"]
 
 [sdk]
 # "auto" follows SDK_VERSION of the selected Zephyr.

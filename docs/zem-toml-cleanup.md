@@ -10,7 +10,7 @@
 |---|---|---|
 | 1 | `[build]` の削除、テンプレートの整理 | 実装済み |
 | 2 | `[blobs]` の削除（同意は保存せず、sync が毎回聞く／`--accept-blobs`） | 実装済み |
-| 3 | `[target] board` → `boards` 配列（段階 1: 名前だけ、段階 2: 複数 board の解決、段階 3: `-b` の検査） | 段階 1 実装済み |
+| 3 | `[target] board` → `boards` 配列（段階 1: 名前だけ、段階 2: 複数 board の解決、段階 3: `-b` の検査） | 段階 1・2 実装済み |
 
 ## 段階 1: `[build]` の削除とテンプレート
 
@@ -69,3 +69,16 @@
   段階 2 は `targets` の要素を増やすだけで済む。ツールチェーンと board root は `ProjectState::toolchains()` / `board_roots()` が和集合（重複なし）で返す。
 - **session / west config**: `Session::board()` を `single_board()`（宣言が 1 つのときだけ `Some`）に変えた。west config の `build.board` は `Some` のときだけ書く（宣言が 2 つ以上なら書かない: 段階 3 の方針を先取り。段階 1 では常に 1 つ）。doctor の flash 検査は `single_board()` が `None` なら飛ばす。
 - sync plan は `boards: Vec<String>`（1 つなら表示は `board`、複数なら `boards`）。sync の Board ステップは、段階 1 では先頭の board だけを解決する。
+
+## 課題 4 段階 2: 複数 board の解決
+
+`[target] boards` に 2 つ以上書けるようにし、sync が宣言された全 board の環境を用意する。
+
+### 決めたこと
+
+- `validate` の「2 つ以上は未対応」を外した（空・重複の検査は残す）。
+- **board ごとの解決**（`resolve_boards`）: 宣言順に、各 board を Zephyr のツリー・プロジェクトの `boards/`・モジュールの `board_root` から探す。1 つでも解決できなければ sync は失敗し、複数宣言のときは `cannot resolve board \`<board>\`` に元のエラーをぶら下げて、どの board かを示す。1 つだけのときは今までのエラーのまま。
+- **ツールチェーンは和集合**（`sdk_toolchains`）: board の宣言順に各 board のツールチェーン、続けて `[sdk].toolchains`、重複なし。SDK にはこれを全部入れる。zem.lock の `SDK toolchains` はこの結合結果を比べる（1 つのときは従来と同じ文字列）。
+- **state**: `targets` は board ごとに 1 要素（宣言順）。各要素の `toolchains` はその board のものに `[sdk].toolchains` を足したもの、`board_roots` はプロジェクトの board root（全 board 共通）。和集合は `ProjectState::toolchains()` / `board_roots()` が返す。
+- **出力**: Board ステップは board ごとに 1 行（`✓ <board> (<soc> / <arch>)`、最後の行に所要時間）。HAL が west.yml に無い board は、board ごとに警告する（HAL は今までどおり west.yml が決める）。
+- ブロブは board に依存しない（課題 3）ので変更なし。`zem west build -b <board>` の選択と `build.board` を書く条件（宣言が 1 つのときだけ）は段階 3 / 段階 1 で入れたとおり。

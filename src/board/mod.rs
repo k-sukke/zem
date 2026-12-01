@@ -1,6 +1,6 @@
 pub mod board_yml;
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 mod qualifier;
 mod resolve;
 mod soc;
