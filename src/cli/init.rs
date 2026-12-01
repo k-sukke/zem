@@ -117,21 +117,7 @@ pub fn run(ctx: &Context, args: InitArgs) -> Result<ExitCode> {
         let modules = target.as_ref().map(|t| t.hal_modules.clone());
         manifest_text = Some(west_template::render(&zephyr_version, modules.as_deref()));
     }
-    let blobs: Vec<String> = target
-        .as_ref()
-        .map(|t| {
-            t.vendor
-                .blob_modules
-                .iter()
-                .filter(|m| t.hal_modules.iter().any(|h| h == *m))
-                .map(|m| m.to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    let text = config::render(&InitParams {
-        board,
-        blobs: &blobs,
-    });
+    let text = config::render(&InitParams { board });
     let parsed = config::parse(&path, &text)?;
     config::validate(&parsed)?;
 
@@ -176,13 +162,7 @@ pub fn run(ctx: &Context, args: InitArgs) -> Result<ExitCode> {
             vendor::supported()
         ),
     }
-    if has_manifest {
-        eprintln!(
-            "{} list the modules whose binary blobs you accept in [blobs].accept of {}",
-            style("note:").cyan().bold(),
-            CONFIG_FILE_NAME
-        );
-    } else if target.is_none() && !args.offline {
+    if !has_manifest && target.is_none() && !args.offline {
         eprintln!(
             "{} west.yml imports no modules of Zephyr; add the board's HAL to it before `zem sync`",
             style("warning:").yellow().bold()

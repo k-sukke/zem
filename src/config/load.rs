@@ -118,7 +118,6 @@ mod tests {
         let cfg = parse(Path::new("zem.toml"), MINIMAL).unwrap();
         assert_eq!(cfg.python.version, "3.12");
         assert_eq!(cfg.python.build_tools, crate::config::BuildTools::Venv);
-        assert!(cfg.blobs.accept.is_empty());
     }
 
     #[test]

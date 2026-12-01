@@ -152,13 +152,6 @@ pub enum ZemError {
         help: String,
     },
 
-    #[error("[blobs].accept names `{module}`, {reason}")]
-    #[diagnostic(
-        code(zem::blobs::unknown),
-        help("[blobs].accept lists west projects of west.yml whose zephyr/module.yml has blobs")
-    )]
-    BlobModule { module: String, reason: String },
-
     #[error("the environment is not ready: {reason}")]
     #[diagnostic(code(zem::not_synced), help("run `zem sync`"))]
     NotSynced { reason: String },

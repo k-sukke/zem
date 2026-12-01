@@ -6,14 +6,12 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_PYTHON_VERSION: &str = "3.12";
 
-/// What west.yml cannot say: the target, blob licenses and the host-side environment.
+/// What west.yml cannot say: the target and the host-side tools and environment.
 /// Sources (Zephyr, modules, forks) live in the project's west.yml.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZemConfig {
     pub target: Target,
-    #[serde(default)]
-    pub blobs: Blobs,
     #[serde(default)]
     pub sdk: Sdk,
     #[serde(default)]
@@ -26,13 +24,6 @@ pub struct ZemConfig {
 #[serde(deny_unknown_fields)]
 pub struct Target {
     pub board: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct Blobs {
-    /// Modules whose blob licenses the project accepts; only their blobs are fetched.
-    pub accept: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]

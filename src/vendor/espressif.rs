@@ -9,7 +9,6 @@ pub const PROFILE: VendorProfile = VendorProfile {
     socs: SOCS,
     boards: BOARDS,
     hal_modules: &["hal_espressif"],
-    blob_modules: &["hal_espressif"],
     env_prefixes: &["IDF_"],
     env_vars: &[
         "ESP_IDF_VERSION",

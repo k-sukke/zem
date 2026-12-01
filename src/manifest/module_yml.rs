@@ -24,6 +24,10 @@ pub struct ZephyrModule {
     pub has_blobs: bool,
     /// Where the blobs module.yml lists go (`zephyr/blobs/<path>`), resolved against `dir`.
     pub blob_files: Vec<PathBuf>,
+    /// The licenses of the blobs (`license-path`), resolved against `dir`.
+    pub blob_licenses: Vec<PathBuf>,
+    /// The first `description` of the blobs.
+    pub blob_description: Option<String>,
 }
 
 fn str_at<'v>(value: &'v Value, path: &[&str]) -> Option<&'v Value> {
@@ -81,6 +85,21 @@ pub fn read(project: &str, dir: &Path) -> Result<Option<ZephyrModule>> {
         .filter_map(|b| b.get("path").and_then(Value::as_str))
         .map(|p| rel(&rel(dir, "zephyr/blobs"), p))
         .collect();
+    let blob_entries = || {
+        value
+            .get("blobs")
+            .and_then(Value::as_sequence)
+            .into_iter()
+            .flatten()
+    };
+    let mut blob_licenses: Vec<PathBuf> = blob_entries()
+        .filter_map(|b| b.get("license-path").and_then(Value::as_str))
+        .map(|p| rel(dir, p))
+        .collect();
+    blob_licenses.dedup();
+    let blob_description = blob_entries()
+        .find_map(|b| b.get("description").and_then(Value::as_str))
+        .map(str::to_string);
     Ok(Some(ZephyrModule {
         project: project.to_string(),
         name,
@@ -89,6 +108,8 @@ pub fn read(project: &str, dir: &Path) -> Result<Option<ZephyrModule>> {
         pip_requirements,
         has_blobs,
         blob_files,
+        blob_licenses,
+        blob_description,
     }))
 }
 

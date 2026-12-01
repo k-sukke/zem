@@ -26,8 +26,6 @@ pub struct VendorProfile {
     pub boards: &'static [KnownBoard],
     /// West projects every target of this vendor builds with.
     pub hal_modules: &'static [&'static str],
-    /// Modules that need `west blobs fetch`.
-    pub blob_modules: &'static [&'static str],
     /// Variables set by this vendor's own SDK, removed from zem's child processes.
     pub env_prefixes: &'static [&'static str],
     pub env_vars: &'static [&'static str],

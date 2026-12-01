@@ -322,8 +322,15 @@ impl WorkspaceStore<'_> {
         })
     }
 
-    /// Fetch binary blobs for `modules` that have not been fetched yet. Listing a module in
-    /// `[blobs].accept` is accepting its licenses. Callers must hold the workspace lock.
+    /// Whether zem fetched the blobs of `module` into this workspace before.
+    pub fn blobs_fetched(&self, module: &str) -> bool {
+        self.marker()
+            .is_some_and(|m| m.blobs_fetched.contains(module))
+    }
+
+    /// Fetch binary blobs for `modules` that have not been fetched yet. The caller has the
+    /// user's consent to their licenses (`--auto-accept` is west's own prompt). Callers must
+    /// hold the workspace lock.
     pub fn ensure_blobs<S: AsRef<str>>(&self, modules: &[S], force: bool) -> Result<Vec<String>> {
         let mut marker = self.marker().ok_or_else(|| ZemError::CorruptState {
             path: super::marker_path(self.dir),

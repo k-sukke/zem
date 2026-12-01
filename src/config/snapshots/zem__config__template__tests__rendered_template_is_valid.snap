@@ -8,10 +8,6 @@ expression: text
 [target]
 board = "esp32s3_devkitc/esp32s3/procpu"
 
-[blobs]
-# Modules whose binary blob licenses you accept; only their blobs are fetched.
-accept = ["hal_espressif"]
-
 [sdk]
 # "auto" follows SDK_VERSION of the selected Zephyr.
 version = "auto"

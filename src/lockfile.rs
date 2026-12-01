@@ -261,7 +261,6 @@ mod tests {
             target: Target {
                 board: "esp32c3_devkitm".into(),
             },
-            blobs: Default::default(),
             sdk: Default::default(),
             python: Default::default(),
             env: Default::default(),
