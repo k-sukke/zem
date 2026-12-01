@@ -1,10 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use console::style;
 
 use super::SyncPlan;
+use super::blobs::{self, Accept, Candidate};
 use super::plan::{pin_from_lock, short};
 use crate::board::{ResolvedTarget, board_yml};
 use crate::config::{LoadedConfig, RelPath, ZemConfig};
@@ -36,6 +37,10 @@ pub struct SyncOptions {
     pub update: bool,
     /// Fail instead of updating `zem.lock` when the result would differ from it.
     pub locked: bool,
+    /// Blob licenses accepted without asking (`--accept-blobs`).
+    pub accept_blobs: Accept,
+    /// Whether there is a terminal to ask the user about blob licenses.
+    pub interactive: bool,
 }
 
 struct Steps {
@@ -210,31 +215,44 @@ fn requirements(loaded: &LoadedConfig, modules: &[ZephyrModule]) -> Result<(Vec<
     Ok((paths, sha256_hex(digest.as_bytes())))
 }
 
-/// The module names whose blobs to fetch, for the projects `[blobs].accept` lists. Each must
-/// be a project of the workspace whose module.yml has blobs.
-fn accepted_blob_modules(
-    accept: &[String],
-    ws: &WorkspaceState,
+fn blobs_present(m: &ZephyrModule) -> bool {
+    !m.blob_files.is_empty() && m.blob_files.iter().all(|f| f.is_file())
+}
+
+/// The modules whose blobs would be fetched, i.e. to ask about: those of the workspace whose
+/// module.yml lists blobs that are not there yet. Decided before any consent, so blobs that
+/// are present (or that zem fetched before) are never asked about; `update` fetches again.
+fn blob_candidates(
     modules: &[ZephyrModule],
-) -> Result<Vec<String>> {
-    accept
+    in_workspace: impl Fn(&str) -> bool,
+    fetched_before: impl Fn(&str) -> bool,
+    update: bool,
+) -> Vec<Candidate> {
+    modules
         .iter()
-        .map(|project| {
-            let reason = if !ws.projects.contains_key(project) {
-                "which is not a project of the resolved west.yml"
-            } else {
-                match modules.iter().find(|m| &m.project == project) {
-                    None => "which has no zephyr/module.yml",
-                    Some(m) if !m.has_blobs => "whose zephyr/module.yml lists no blobs",
-                    Some(m) => return Ok(m.name.clone()),
-                }
-            };
-            Err(ZemError::BlobModule {
-                module: project.clone(),
-                reason: reason.to_string(),
-            })
-        })
+        .filter(|m| m.has_blobs && in_workspace(&m.project))
+        .filter(|m| update || !(blobs_present(m) || fetched_before(&m.name)))
+        .map(Candidate::new)
         .collect()
+}
+
+/// Asks about one module's blob licenses. The answer is for this sync only.
+fn ask_blob_license(theme: &dyn dialoguer::theme::Theme, c: &Candidate) -> Result<bool> {
+    eprintln!("      {} has binary blobs", style(&c.project).bold());
+    if let Some(description) = &c.description {
+        eprintln!("      {description}");
+    }
+    for license in &c.licenses {
+        eprintln!("      license: {}", license.display());
+    }
+    dialoguer::Confirm::with_theme(theme)
+        .with_prompt(format!(
+            "Accept the license and fetch the blobs of {}?",
+            c.project
+        ))
+        .default(false)
+        .interact()
+        .map_err(ZemError::Prompt)
 }
 
 /// The modules' board roots that hold `boards/`, as (project, canonical root), leaving out
@@ -564,87 +582,90 @@ fn run_steps(
     });
 
     steps.begin("Binary blobs");
-    // `west blobs` takes module names (module.yml `name:`), which may differ from the
-    // project names that [blobs].accept lists.
-    let blob_modules = accepted_blob_modules(&cfg.blobs.accept, &ws, &modules)?;
     let mut blob_env = env.clone();
     blob_env.set("ZEPHYR_BASE", &ws.zephyr_base);
     // The project venv's west, not the shared one: `west blobs` needs Zephyr's requirements
     // (requests and friends) that only the project venv has.
     let project_west = venv::west_bin(&selected.dir);
-    // Blobs already present (a shared checkout had them, so the workspace's copy came with
-    // them) are only checked against their hashes by west.
-    let blob_files: Vec<(&Path, Vec<PathBuf>)> = modules
+    let store = WorkspaceStore {
+        dir: &ws_dir,
+        west: &project_west,
+        env: &blob_env,
+        runner: &runner,
+        checkouts: None,
+    };
+    let with_blobs: Vec<&ZephyrModule> = modules
         .iter()
-        .filter(|m| cfg.blobs.accept.contains(&m.project))
+        .filter(|m| m.has_blobs && ws.projects.contains_key(&m.project))
+        .collect();
+    // Decided before anything is asked: blobs that are already there are not fetched again,
+    // so there is nothing to consent to. `--update` fetches them again, and asks again.
+    let offered = blob_candidates(
+        &modules,
+        |p| ws.projects.contains_key(p),
+        |m| store.blobs_fetched(m),
+        opts.update,
+    );
+    let theme = dialoguer::theme::ColorfulTheme::default();
+    let mut ask = |c: &Candidate| -> Result<bool> { ask_blob_license(&theme, c) };
+    let decision = blobs::decide(
+        offered,
+        &opts.accept_blobs,
+        opts.interactive.then_some(&mut ask as &mut blobs::Ask),
+    )?;
+    // `west blobs` takes module names (module.yml `name:`), not project names.
+    let fetch: Vec<&str> = decision
+        .accepted
+        .iter()
+        .map(|c| c.module.as_str())
+        .collect();
+    let fetched = store.ensure_blobs(&fetch, opts.update)?;
+    // Blobs in the workspace from another project's fetch or this one's go to the shared
+    // checkouts too.
+    let blob_files: Vec<(&Path, Vec<PathBuf>)> = with_blobs
+        .iter()
+        .filter(|m| blobs_present(m))
         .filter_map(|m| {
             let files = m.blob_files.iter();
             let files = files.filter_map(|f| f.strip_prefix(&m.dir).ok().map(Path::to_path_buf));
             Some((ws.projects.get(&m.project)?.rel.as_path(), files.collect()))
         })
         .collect();
-    let had_blobs: BTreeSet<&str> = modules
-        .iter()
-        .filter(|m| {
-            cfg.blobs.accept.contains(&m.project)
-                && !m.blob_files.is_empty()
-                && m.blob_files.iter().all(|f| f.is_file())
-        })
-        .map(|m| m.project.as_str())
-        .collect();
-    let fetched = WorkspaceStore {
-        dir: &ws_dir,
-        west: &project_west,
-        env: &blob_env,
-        runner: &runner,
-        checkouts: None,
-    }
-    .ensure_blobs(&blob_modules, opts.update)?;
     checkout::share_blobs(home, &runner, &ws_dir, &blob_files);
-    // Shown by project name, as [blobs].accept lists them.
-    let (checked, fetched): (Vec<&str>, Vec<&str>) = cfg
-        .blobs
-        .accept
-        .iter()
-        .zip(&blob_modules)
-        .filter(|(_, module)| fetched.contains(module))
-        .map(|(project, _)| project.as_str())
-        .partition(|p| had_blobs.contains(p));
     let mut done = Vec::new();
     if !fetched.is_empty() {
-        done.push(format!("fetched {}", fetched.join(", ")));
+        let projects: Vec<&str> = decision
+            .accepted
+            .iter()
+            .filter(|c| fetched.contains(&c.module))
+            .map(|c| c.project.as_str())
+            .collect();
+        done.push(format!("fetched {}", projects.join(", ")));
     }
-    if !checked.is_empty() {
-        done.push(format!("checked {} (already present)", checked.join(", ")));
-    }
-    steps.done(if cfg.blobs.accept.is_empty() {
-        "none accepted".to_string()
+    steps.done(if with_blobs.is_empty() {
+        "none of the modules has blobs".to_string()
+    } else if done.is_empty() && !decision.declined.is_empty() {
+        "nothing fetched".to_string()
     } else if done.is_empty() {
         "up to date".to_string()
     } else {
         done.join("; ")
     });
-    for module in target.vendor.blob_modules {
-        if ws.projects.contains_key(*module) && !cfg.blobs.accept.iter().any(|a| a == module) {
-            // Another project in this ZEM_HOME may have fetched them into the shared checkout.
-            let present = modules.iter().any(|m| {
-                m.project == *module
-                    && !m.blob_files.is_empty()
-                    && m.blob_files.iter().all(|f| f.is_file())
-            });
-            steps.warn(if present {
-                format!(
-                    "{module}'s binary blobs are in the workspace (fetched for another project) \
-                     and builds will use them; review their licenses and add \"{module}\" to \
-                     [blobs].accept"
-                )
-            } else {
-                format!(
-                    "{module} has binary blobs that the board may need; review their licenses \
-                     and add \"{module}\" to [blobs].accept to fetch them"
-                )
-            });
-        }
+    // Declined while the blobs are there anyway (`--update`): nothing is lost, nothing to warn about.
+    let missing: Vec<&str> = with_blobs
+        .iter()
+        .filter(|m| !blobs_present(m))
+        .filter(|m| decision.declined.iter().any(|c| c.project == m.project))
+        .map(|m| m.project.as_str())
+        .collect();
+    if !missing.is_empty() {
+        let projects = missing;
+        steps.warn(format!(
+            "binary blobs not fetched, their licenses are not accepted: {}. Builds that need \
+             them fail. Run `zem sync` in a terminal to review and accept them, or pass \
+             `--accept-blobs`",
+            projects.join(", ")
+        ));
     }
 
     steps.begin("Project state");
@@ -750,6 +771,8 @@ mod tests {
             pip_requirements: Vec::new(),
             has_blobs: false,
             blob_files: Vec::new(),
+            blob_licenses: Vec::new(),
+            blob_description: None,
         }
     }
 
@@ -792,43 +815,32 @@ mod tests {
     }
 
     #[test]
-    fn accepted_blobs_must_be_modules_with_blobs() {
-        let project = |name: &str| {
-            (
-                name.to_string(),
-                crate::store::workspace::WorkspaceProject {
-                    url: String::new(),
-                    commit: String::new(),
-                    path: PathBuf::from(name),
-                    rel: PathBuf::from(name),
-                },
-            )
+    fn blobs_already_present_are_not_offered_unless_updating() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let file = dir.join("lib.a");
+        fs::write(&file, "").unwrap();
+        let blobs = |name: &str, files: Vec<PathBuf>| {
+            let mut m = module(name, dir, None);
+            m.has_blobs = true;
+            m.blob_files = files;
+            m
         };
-        let ws = WorkspaceState {
-            zephyr_base: PathBuf::from("zephyr"),
-            projects: ["zephyr", "hal_espressif", "lib", "plain"]
-                .map(project)
+        let modules = [
+            blobs("present", vec![file.clone()]),
+            blobs("missing", vec![dir.join("none.a")]),
+            blobs("marked", vec![dir.join("none.a")]),
+            module("plain", dir, None),
+        ];
+        let ws: BTreeMap<String, ()> = modules.iter().map(|m| (m.project.clone(), ())).collect();
+        let names = |update| -> Vec<String> {
+            blob_candidates(&modules, |p| ws.contains_key(p), |m| m == "marked", update)
                 .into_iter()
-                .collect(),
-            created: false,
+                .map(|c| c.project)
+                .collect()
         };
-        let mut hal = module("hal_espressif", Path::new("hal"), None);
-        hal.name = "espressif".into();
-        hal.has_blobs = true;
-        let modules = [hal, module("lib", Path::new("lib"), None)];
-        let accept = |names: &[&str]| {
-            let names: Vec<String> = names.iter().map(|s| s.to_string()).collect();
-            accepted_blob_modules(&names, &ws, &modules)
-        };
-        assert_eq!(accept(&["hal_espressif"]).unwrap(), ["espressif"]);
-        for (name, reason) in [
-            ("nope", "not a project"),
-            ("plain", "no zephyr/module.yml"),
-            ("lib", "lists no blobs"),
-        ] {
-            let err = accept(&[name]).unwrap_err().to_string();
-            assert!(err.contains(reason), "{name}: {err}");
-        }
+        assert_eq!(names(false), ["missing"]);
+        assert_eq!(names(true), ["present", "missing", "marked"]);
     }
 
     #[test]

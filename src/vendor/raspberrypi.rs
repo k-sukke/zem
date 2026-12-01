@@ -11,7 +11,6 @@ pub const PROFILE: VendorProfile = VendorProfile {
     socs: SOCS,
     boards: BOARDS,
     hal_modules: &["hal_rpi_pico"],
-    blob_modules: &[],
     // The Pico SDK and its VS Code extension (`~/.pico-sdk`) configure their own builds through
     // `PICO_*` variables. Zephyr does not read them; removing them is a precaution.
     env_prefixes: &["PICO_"],

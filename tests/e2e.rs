@@ -55,7 +55,11 @@ impl Env {
     }
 
     fn sync(&self, project: &Path) -> String {
-        let out = self.zem(project).arg("sync").output().unwrap();
+        let out = self
+            .zem(project)
+            .args(["sync", "--accept-blobs"])
+            .output()
+            .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(out.status.success(), "sync failed:\n{stderr}");
         stderr

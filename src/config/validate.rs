@@ -65,18 +65,10 @@ pub fn check_zephyr_revision(rev: &str) -> std::result::Result<(), String> {
     }
 }
 
-/// Checks that need nothing but zem.toml. Whether `[blobs].accept` names real modules is
-/// checked by sync, once west.yml is resolved.
+/// Checks that need nothing but zem.toml.
 pub fn validate(cfg: &ZemConfig) -> Result<()> {
     let mut problems = Vec::new();
 
-    for name in &cfg.blobs.accept {
-        if !is_module_name(name) {
-            problems.push(format!(
-                "[blobs].accept entry `{name}` is not a valid west project name"
-            ));
-        }
-    }
     for toolchain in &cfg.sdk.toolchains {
         if !is_module_name(toolchain) {
             problems.push(format!(
@@ -197,7 +189,7 @@ mod tests {
     #[test]
     fn collects_multiple_problems() {
         let mut cfg = config("esp32c3_devkitm");
-        cfg.blobs.accept.push("bad name".into());
+        cfg.sdk.toolchains.push("bad name".into());
         cfg.python.version = "three".into();
         match validate(&cfg).unwrap_err() {
             ZemError::ConfigInvalid { problems } => assert_eq!(problems.len(), 2),

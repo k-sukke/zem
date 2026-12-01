@@ -2,7 +2,7 @@
 
 A CLI that sets up an isolated Zephyr RTOS build and flash environment next to your project's own `west.yml`.
 `west.yml` says which sources you build with (Zephyr, modules, your private repositories and forks); a small
-`zem.toml` says the rest: the board, which blob licenses you accept, and the host-side environment. Built for the ESP32 series; Raspberry Pi
+`zem.toml` says the rest: the board and the host-side tools and environment. Built for the ESP32 series; Raspberry Pi
 RP2040 / RP2350 boards build too.
 
 ```sh
@@ -49,7 +49,7 @@ Getting started with Zephyr on an ESP32 involves a lot of setup that has nothing
 
 zem tries to solve these with the following principles:
 
-- **Declarative**: `west.yml` holds the sources and `zem.toml` everything west.yml cannot say (SDK, Python, blobs,
+- **Declarative**: `west.yml` holds the sources and `zem.toml` everything west.yml cannot say (SDK, Python,
   isolation). Running `zem sync` repeatedly converges to the same state (idempotent).
 - **Isolated**: west / cmake / Python launched by zem do not see variables or `PATH` entries from a host ESP-IDF,
   another Zephyr or other Python environments. zem never modifies your shell configuration or `~/.cmake`.
@@ -152,9 +152,6 @@ manifest:
 [target]
 board = "esp32_devkitc"     # qualified names (e.g. esp32s3_devkitc/esp32s3/procpu) also work
 
-[blobs]
-accept = ["hal_espressif"]  # modules whose binary blob licenses you accept
-
 [sdk]
 # "auto" follows SDK_VERSION of the selected Zephyr.
 version = "auto"
@@ -191,14 +188,24 @@ Sync runs eight steps. When nothing has changed, subsequent runs finish in about
 5. Python requirements (Zephyr's, the pip requirements in the `zephyr/module.yml` of every project the workspace
    has, imported ones included, and `[python].requirements`; the project venv)
 6. Zephyr SDK (the version that Zephyr requires, with only the needed toolchains)
-7. Binary blobs (`west blobs fetch` for the modules in `[blobs].accept`)
+7. Binary blobs (`west blobs fetch` for the modules whose licenses you accept, see below)
 8. Project state (`.zem/state.json`, `zem.lock`)
 
 zem never edits `west.yml`. If the board usually needs a module that west.yml does not import (its HAL), sync warns
-and tells you what to add. Listing a module in `[blobs].accept` accepts its blob licenses; blobs of other modules
-are not fetched: sync warns when the board's blob module is in the workspace but not accepted, and fails when
-`[blobs].accept` names a module without blobs. On failure, zem shows which step failed and where the log is.
+and tells you what to add. On failure, zem shows which step failed and where the log is.
 Use `-v` / `--verbose` to see west and uv output directly.
+
+**Binary blobs.** Modules whose `zephyr/module.yml` lists `blobs` (e.g. `hal_espressif`) need their blobs fetched,
+and fetching them means accepting their licenses. zem stores no consent: not in `zem.toml`, not in `zem.lock`.
+
+- In a terminal, sync asks about each module whose blobs are not in the workspace yet, showing the module and its
+  license file, `[y/N]`.
+- Without a terminal (CI), pass `zem sync --accept-blobs` to accept all of them, or
+  `--accept-blobs=hal_espressif,hal_nxp` for the listed modules. Without the flag nothing is fetched and sync only
+  warns (it does not fail, but a build that needs the blobs will).
+- Blobs that are already there are not fetched again, so they are not asked about. `zem sync --update` fetches them
+  again and asks again.
+- The answer is for that sync only. Pass `--accept-blobs` on every CI run that needs a fresh fetch.
 
 ### 3. Build, flash, monitor
 
@@ -321,7 +328,7 @@ Ctrl+]: on Windows, Ctrl+C reaches the monitor as an interrupt, which it forward
 | Command | Description |
 |---|---|
 | `zem init [--board B] [--zephyr-version REV] [--offline] [--name N] [--force] [-y]` | Create `zem.toml`, `west.yml` (unless one exists) and a hello world app; `--force` replaces `zem.toml` only |
-| `zem sync [--dry-run] [--locked] [--update] [-v]` | Prepare the environment |
+| `zem sync [--dry-run] [--locked] [--update] [--accept-blobs[=MODULE,...]] [-v]` | Prepare the environment |
 | `zem west <args...>` | Run west in the project root (`build`, `flash`, `espressif monitor`, ...) |
 | `zem run <cmd...>` | Run any command in the isolated environment |
 | `zem shell` | Isolated subshell |
@@ -490,17 +497,15 @@ Details and the plan are in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progre
 3. **Only Espressif and Raspberry Pi SoCs.** Each vendor is one profile in [`src/vendor/`](src/vendor/); boards of
    other vendors stop `zem sync` at the Board step.
 4. **Board-specific modules.** `zem init` imports only the SoC's HAL (and CMSIS on Arm). For example
-   `rpi_pico/rp2040/w` needs its Wi-Fi chip's `hal_infineon` too: add it to west.yml, and to `[blobs].accept` for
-   its blobs.
+   `rpi_pico/rp2040/w` needs its Wi-Fi chip's `hal_infineon` too: add it to west.yml; sync asks about its blobs.
 5. **One workspace per manifest, files shared per commit.** Each distinct manifest has its own workspace, but its
    projects are copies of `~/.zem/checkouts/` that share their disk (APFS clones on macOS, hard links on Linux and
    Windows), so Zephyr at one commit is on disk once. A new manifest is filled from those checkouts and fetches
    the rest (projects at tags or branches in an imported manifest, and those with submodules, are always fetched).
    Blobs fetched into a copy are added to its checkout, so the next workspace with that commit gets them with its
-   copy and `west blobs fetch` only checks their hashes (blob files are cloned or copied, never hard-linked). Blobs
+   copy and `west blobs fetch` is not needed (blob files are cloned or copied, never hard-linked). Blobs
    of a module whose licenses one project accepted are therefore in the workspaces of other projects in the same
-   `ZEM_HOME` too, and their builds use them; sync warns when the board's blob module is not in that project's
-   `[blobs].accept`. Where copies are hard links (Linux, Windows, or a macOS volume that is not APFS), a file edited
+   `ZEM_HOME` too, and their builds use them without asking again. Where copies are hard links (Linux, Windows, or a macOS volume that is not APFS), a file edited
    in place in `~/.zem` changes for every workspace with that commit: edit a module in your own repository (see
    above); `zem doctor` warns when the project's workspace has changed copies. `zem cache` sizes of workspaces leave
    out their copies, so they are lower bounds.
