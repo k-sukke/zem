@@ -9,7 +9,7 @@ use crate::config::RelPath;
 use crate::error::{Result, ZemError};
 use crate::fsutil;
 
-pub const STATE_SCHEMA: u32 = 2;
+pub const STATE_SCHEMA: u32 = 3;
 pub const STATE_FILE: &str = "state.json";
 
 /// What the last successful `zem sync` resolved. `west`/`run`/`env` read this instead of
@@ -20,7 +20,8 @@ pub struct ProjectState {
     pub zem_version: String,
     pub config_hash: String,
     pub zem_home: PathBuf,
-    pub target: TargetState,
+    /// One entry per board of `[target].boards`, in that order.
+    pub targets: Vec<TargetState>,
     pub workspace: StoreRef,
     /// The workspace `workspace` was derived from when zem.lock pins imported projects to
     /// other commits. Sync reads its frozen manifest, so it stays in use too.
@@ -32,6 +33,42 @@ pub struct ProjectState {
     pub venv: StoreRef,
     pub sdk: StoreRef,
     pub synced_at: u64,
+}
+
+impl ProjectState {
+    pub fn boards(&self) -> impl Iterator<Item = &str> {
+        self.targets.iter().map(|t| t.board.as_str())
+    }
+
+    /// The board when exactly one is declared: what plain `west build` can default to.
+    pub fn single_board(&self) -> Option<&str> {
+        match self.targets.as_slice() {
+            [only] => Some(&only.board),
+            _ => None,
+        }
+    }
+
+    /// The toolchains of all boards, each once.
+    pub fn toolchains(&self) -> Vec<&str> {
+        let mut all: Vec<&str> = Vec::new();
+        for tc in self.targets.iter().flat_map(|t| &t.toolchains) {
+            if !all.contains(&tc.as_str()) {
+                all.push(tc);
+            }
+        }
+        all
+    }
+
+    /// The board roots of all boards, each once.
+    pub fn board_roots(&self) -> Vec<&RelPath> {
+        let mut all: Vec<&RelPath> = Vec::new();
+        for root in self.targets.iter().flat_map(|t| &t.board_roots) {
+            if !all.contains(&root) {
+                all.push(root);
+            }
+        }
+        all
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,8 +137,8 @@ mod tests {
     fn reads_state_from_older_zem() {
         let text = r#"{
           "schema": 1, "zem_version": "0.3.3", "config_hash": "h", "zem_home": "/zh",
-          "target": {"board": "xiao_esp32c3", "vendor": "espressif", "soc": "esp32c3",
-                     "arch": "riscv", "toolchains": ["riscv64-zephyr-elf"], "source": "board_yml"},
+          "targets": [{"board": "xiao_esp32c3", "vendor": "espressif", "soc": "esp32c3",
+                     "arch": "riscv", "toolchains": ["riscv64-zephyr-elf"], "source": "board_yml"}],
           "workspace": {"key": "ws", "path": "/zh/workspaces/ws"},
           "zephyr_base": "/zh/workspaces/ws/zephyr",
           "modules": {"hal_espressif": "/zh/workspaces/ws/modules/hal/espressif"},
@@ -110,8 +147,73 @@ mod tests {
           "synced_at": 1
         }"#;
         let state: ProjectState = serde_json::from_str(text).unwrap();
-        assert_eq!(state.target.soc, "esp32c3");
+        assert_eq!(state.targets[0].soc, "esp32c3");
         assert_eq!(state.sdk.key, "0.17.2");
+    }
+
+    fn target(board: &str, toolchains: &[&str], roots: &[&str]) -> TargetState {
+        TargetState {
+            board: board.into(),
+            soc: "s".into(),
+            arch: Arch::Riscv,
+            toolchains: toolchains.iter().map(|t| t.to_string()).collect(),
+            board_roots: roots
+                .iter()
+                .map(|r| RelPath::try_from(r.to_string()).unwrap())
+                .collect(),
+        }
+    }
+
+    fn with_targets(targets: Vec<TargetState>) -> ProjectState {
+        let mut state: ProjectState = serde_json::from_str(
+            r#"{"schema":3,"zem_version":"0","config_hash":"h","zem_home":"/zh","targets":[],
+            "workspace":{"key":"w","path":"/w"},"zephyr_base":"/w/zephyr","modules":{},
+            "venv":{"key":"v","path":"/v"},"sdk":{"key":"s","path":"/s"},"synced_at":0}"#,
+        )
+        .unwrap();
+        state.targets = targets;
+        state
+    }
+
+    #[test]
+    fn several_targets_union_their_toolchains_and_board_roots() {
+        let state = with_targets(vec![
+            target("a", &["riscv", "xtensa"], &["boards"]),
+            target("b", &["xtensa", "arm"], &["boards", "more"]),
+        ]);
+        assert_eq!(state.boards().collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(state.toolchains(), ["riscv", "xtensa", "arm"]);
+        assert_eq!(state.board_roots().len(), 2);
+        assert_eq!(state.single_board(), None);
+    }
+
+    #[test]
+    fn single_board_needs_exactly_one_target() {
+        assert_eq!(with_targets(vec![]).single_board(), None);
+        assert_eq!(
+            with_targets(vec![target("a", &[], &[])]).single_board(),
+            Some("a")
+        );
+    }
+
+    #[test]
+    fn a_state_with_the_old_singular_target_needs_a_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = ZemHome::new(tmp.path().join("zh"));
+        let project = ProjectDir::new(tmp.path(), &home).unwrap();
+        project.ensure_state_dir().unwrap();
+        std::fs::write(
+            project.state_path(),
+            r#"{"schema":2,"zem_version":"0","config_hash":"h","zem_home":"/zh",
+            "target":{"board":"b","soc":"s","arch":"riscv","toolchains":[]},
+            "workspace":{"key":"w","path":"/w"},"zephyr_base":"/w/zephyr","modules":{},
+            "venv":{"key":"v","path":"/v"},"sdk":{"key":"s","path":"/s"},"synced_at":0}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            project.read_state(),
+            Err(ZemError::NotSynced { .. })
+        ));
     }
 
     #[test]
@@ -128,13 +230,13 @@ mod tests {
             zem_version: "0.1.0".into(),
             config_hash: "abc".into(),
             zem_home: home.root().to_path_buf(),
-            target: TargetState {
+            targets: vec![TargetState {
                 board: "esp32c3_devkitm".into(),
                 soc: "esp32c3".into(),
                 arch: Arch::Riscv,
                 toolchains: vec!["riscv64-zephyr-elf".into()],
                 board_roots: Vec::new(),
-            },
+            }],
             workspace: StoreRef {
                 key: "zephyr-v4.2.0-x".into(),
                 path: "/zh/workspaces/zephyr-v4.2.0-x".into(),

@@ -69,6 +69,23 @@ pub fn check_zephyr_revision(rev: &str) -> std::result::Result<(), String> {
 pub fn validate(cfg: &ZemConfig) -> Result<()> {
     let mut problems = Vec::new();
 
+    let boards = &cfg.target.boards;
+    if boards.is_empty() {
+        problems.push("[target].boards is empty; list at least one board".to_string());
+    }
+    // Several boards are accepted by the format but not provisioned yet.
+    if boards.len() > 1 {
+        problems.push("[target].boards: more than one board is not supported yet".to_string());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for board in boards {
+        if !seen.insert(board.trim()) {
+            problems.push(format!(
+                "[target].boards lists `{}` more than once",
+                board.trim()
+            ));
+        }
+    }
     for toolchain in &cfg.sdk.toolchains {
         if !is_module_name(toolchain) {
             problems.push(format!(
@@ -96,8 +113,10 @@ pub fn validate(cfg: &ZemConfig) -> Result<()> {
         return Err(ZemError::ConfigInvalid { problems });
     }
 
-    // Only the form of the name: the board itself is looked up in the Zephyr tree by sync.
-    BoardId::parse(&cfg.target.board)?;
+    // Only the form of the names: the boards themselves are looked up in the Zephyr tree by sync.
+    for board in &cfg.target.boards {
+        BoardId::parse(board)?;
+    }
     Ok(())
 }
 
@@ -127,7 +146,7 @@ mod tests {
     use crate::config::parse;
 
     fn config(board: &str) -> ZemConfig {
-        let text = format!("[target]\nboard = \"{board}\"\n");
+        let text = format!("[target]\nboards = [\"{board}\"]\n");
         parse(Path::new("zem.toml"), &text).unwrap()
     }
 
@@ -184,6 +203,25 @@ mod tests {
         // Any well-formed name passes; sync looks it up in the tree.
         assert!(validate(&config("nrf52840dk/nrf52840")).is_ok());
         assert!(validate(&config("my board")).is_err());
+    }
+
+    fn with_boards(boards: &[&str]) -> ZemConfig {
+        let mut cfg = config("esp32c3_devkitm");
+        cfg.target.boards = boards.iter().map(|b| b.to_string()).collect();
+        cfg
+    }
+
+    #[test]
+    fn boards_must_be_one_distinct_list() {
+        let problem = |boards: &[&str]| match validate(&with_boards(boards)).unwrap_err() {
+            ZemError::ConfigInvalid { problems } => problems.join("\n"),
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(problem(&[]).contains("is empty"));
+        assert!(problem(&["a", "b"]).contains("not supported yet"));
+        assert!(problem(&["a", " a "]).contains("more than once"));
+        assert!(validate(&with_boards(&[""])).is_err());
+        assert!(validate(&with_boards(&["a"])).is_ok());
     }
 
     #[test]

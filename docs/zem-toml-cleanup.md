@@ -10,7 +10,7 @@
 |---|---|---|
 | 1 | `[build]` の削除、テンプレートの整理 | 実装済み |
 | 2 | `[blobs]` の削除（同意は保存せず、sync が毎回聞く／`--accept-blobs`） | 実装済み |
-| 3 | `[target] board` → `boards` 配列（段階 1: 名前だけ、段階 2: 複数 board の解決、段階 3: `-b` の検査） | 未着手 |
+| 3 | `[target] board` → `boards` 配列（段階 1: 名前だけ、段階 2: 複数 board の解決、段階 3: `-b` の検査） | 段階 1 実装済み |
 
 ## 段階 1: `[build]` の削除とテンプレート
 
@@ -55,3 +55,17 @@
 
 - `decide`（同意の決定）と `blob_candidates`（候補の選択）を純関数にして単体テスト。非対話・フラグ無しでは `ensure_blobs` に何も渡らない。
 - `--accept-blobs` の clap の読み取り（なし／単独／リスト）のテスト。
+
+## 課題 4 段階 1: `boards` 配列
+
+`[target] board = "x"` を `[target] boards = ["x"]` に変えた。中身が 1 つのときの挙動は変わらない。
+
+### 決めたこと
+
+- **空配列**はエラー（`[target].boards is empty`）。**重複**もエラー（前後の空白を除いて比べる）。どちらも `validate` が返す。
+- **2 つ以上**は、形式としては読めるが `validate` が「まだ対応していない」と断る。段階 2 でこの検査を外す。
+- **旧 `board` キー**は、serde の「unknown field `board`」に、`boards = ["x"]` に書き換える旨のヒントを付けて返す（位置付き）。移行コードは書かない。
+- **state**: `.zem/state.json` の `target`（単数）を `targets`（TargetState のリスト、`[target].boards` と同じ順）に変えた。TargetState の中身（board / soc / arch / toolchains / board_roots）は変えない。スキーマを 2 → 3 にしたので、古い state は「再 sync が必要」になる。
+  段階 2 は `targets` の要素を増やすだけで済む。ツールチェーンと board root は `ProjectState::toolchains()` / `board_roots()` が和集合（重複なし）で返す。
+- **session / west config**: `Session::board()` を `single_board()`（宣言が 1 つのときだけ `Some`）に変えた。west config の `build.board` は `Some` のときだけ書く（宣言が 2 つ以上なら書かない: 段階 3 の方針を先取り。段階 1 では常に 1 つ）。doctor の flash 検査は `single_board()` が `None` なら飛ばす。
+- sync plan は `boards: Vec<String>`（1 つなら表示は `board`、複数なら `boards`）。sync の Board ステップは、段階 1 では先頭の board だけを解決する。

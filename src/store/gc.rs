@@ -126,7 +126,7 @@ fn references(home: &ZemHome, registry: &Registry) -> (References, Vec<PathBuf>,
                 }
                 add(&mut refs.venvs, &state.venv.key);
                 add(&mut refs.sdks, &state.sdk.key);
-                for tc in &state.target.toolchains {
+                for tc in state.targets.iter().flat_map(|t| &t.toolchains) {
                     refs.toolchains
                         .entry((state.sdk.key.clone(), tc.clone()))
                         .or_default()
@@ -557,13 +557,13 @@ mod tests {
             zem_version: "0".into(),
             config_hash: "h".into(),
             zem_home: f.home.root().to_path_buf(),
-            target: TargetState {
+            targets: vec![TargetState {
                 board: "b".into(),
                 soc: "esp32c3".into(),
                 arch: Arch::Riscv,
                 toolchains: vec![toolchain.into()],
                 board_roots: Vec::new(),
-            },
+            }],
             workspace: store("ws-a"),
             base_workspace: None,
             zephyr_base: PathBuf::new(),

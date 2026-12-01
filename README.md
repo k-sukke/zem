@@ -150,7 +150,7 @@ manifest:
 
 ```toml
 [target]
-board = "esp32_devkitc"     # qualified names (e.g. esp32s3_devkitc/esp32s3/procpu) also work
+boards = ["esp32_devkitc"]     # qualified names (e.g. esp32s3_devkitc/esp32s3/procpu) also work
 
 [sdk]
 # "auto" follows SDK_VERSION of the selected Zephyr.
@@ -437,7 +437,7 @@ Zephyr describes in [Custom board, devicetree and SoC definitions][custom-boards
 
 ```text
 my-product/
-├── zem.toml            # [target] board = "acme_sensor"
+├── zem.toml            # [target] boards = ["acme_sensor"]
 ├── CMakeLists.txt
 ├── prj.conf
 ├── src/main.c

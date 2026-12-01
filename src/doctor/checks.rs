@@ -44,7 +44,10 @@ pub fn collect(cwd: &Path) -> Report {
 /// Runners of the synced project's last build; nothing before a project is synced.
 fn flash_checks(cwd: &Path) -> Vec<Check> {
     match crate::session::Session::load(cwd) {
-        Ok(session) => super::flash::checks(&session.build_dir(), session.board(), &session.env()),
+        Ok(session) => match session.single_board() {
+            Some(board) => super::flash::checks(&session.build_dir(), board, &session.env()),
+            None => Vec::new(),
+        },
         Err(_) => Vec::new(),
     }
 }
@@ -401,18 +404,25 @@ fn project_checks(project: crate::Result<LoadedConfig>) -> Vec<Check> {
                 .ok()
                 .flatten()
                 .filter(|s| s.config_hash == loaded.content_hash)
-                .map(|s| s.target);
+                .map(|s| s.targets);
             let (board, target) = match synced {
-                Some(s) => (
-                    s.board.clone(),
-                    Some(format!(
-                        "{} / {} → {}",
-                        s.soc,
-                        s.arch,
-                        s.toolchains.join(", ")
-                    )),
+                Some(targets) => (
+                    targets
+                        .iter()
+                        .map(|t| t.board.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    Some(
+                        targets
+                            .iter()
+                            .map(|t| {
+                                format!("{} / {} → {}", t.soc, t.arch, t.toolchains.join(", "))
+                            })
+                            .collect::<Vec<_>>()
+                            .join("; "),
+                    ),
                 ),
-                None => (plan.board.clone(), None),
+                None => (plan.boards.join(", "), None),
             };
             let zephyr = plan
                 .manifest

@@ -6,7 +6,7 @@ expression: text
 # Run `zem sync` after editing either file.
 
 [target]
-board = "esp32s3_devkitc/esp32s3/procpu"
+boards = ["esp32s3_devkitc/esp32s3/procpu"]
 
 [sdk]
 # "auto" follows SDK_VERSION of the selected Zephyr.

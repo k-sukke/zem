@@ -47,9 +47,10 @@ impl Session {
         })
     }
 
-    /// What zem passes to `west build -b`.
-    pub fn board(&self) -> &str {
-        &self.state.target.board
+    /// The only declared board, which `build.board` of the west config makes the default of
+    /// `west build`; none when several are declared (`-b` says which).
+    pub fn single_board(&self) -> Option<&str> {
+        self.state.single_board()
     }
 
     pub fn config(&self) -> &ZemConfig {
@@ -102,15 +103,14 @@ impl Session {
     /// otherwise, so a changed west config drops the cache (settings outside it, such as `[env]`, do not) to force a reconfigure.
     fn write_west_config(&self) -> Result<()> {
         let text = west_config::render(&WestConfigInputs {
-            board: &self.state.target.board,
+            board: self.state.single_board(),
             zephyr_base: &self.state.zephyr_base,
             build_dir: &self.build_dir(),
             user_cache_dir: &self.home.zephyr_cache_dir(),
             board_roots: &self
                 .state
-                .target
-                .board_roots
-                .iter()
+                .board_roots()
+                .into_iter()
                 .map(|r| r.to_path(self.project.root()))
                 .collect::<Vec<_>>(),
         });
@@ -168,9 +168,8 @@ pub fn check(state: &ProjectState, loaded: &LoadedConfig, home: &ZemHome) -> Res
     required.extend(state.modules.values().cloned());
     required.extend(
         state
-            .target
-            .toolchains
-            .iter()
+            .toolchains()
+            .into_iter()
             .map(|tc| sdk::toolchain_gcc(&sdk.path, tc)),
     );
     match required.iter().find(|p| !p.exists()) {
