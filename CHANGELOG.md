@@ -2,6 +2,31 @@
 
 Releases before 0.3.0 are listed on the [GitHub releases page](https://github.com/k-sukke/zem/releases).
 
+## 0.5.0
+
+### Changed
+
+- **`zem.toml` declares only the environment zem builds.** Sources stay in `west.yml`; `zem.toml` now has
+  `[target]`, `[sdk]`, `[python]` and `[env]`. Old `zem.toml` and `.zem/state.json` files are not read: edit
+  `zem.toml` as below, or recreate it with `zem init --force`, then run `zem sync`.
+  - `[target].board = "x"` becomes `[target].boards = ["x"]`. `zem sync` provisions every listed board: the SDK gets
+    the toolchains of all of them, and each board is looked up on its own (the error names the one that fails).
+    `zem.lock` records the toolchains of all boards.
+  - `[build]` is gone. The build directory is `build`; pass `-d` to `west build` for another one, and CMake
+    arguments after `--` (`zem west build -- -DFOO=bar`).
+  - `[blobs]` is gone. Blob licenses are asked at `zem sync` in a terminal, per module, and only for blobs that are
+    not in the workspace yet (`--update` asks again). Without a terminal nothing is fetched and sync only warns; pass
+    `zem sync --accept-blobs` (all) or `--accept-blobs=hal_espressif,...` (named) to accept. The answer is not saved
+    anywhere, so CI passes the flag on every sync. Every project of west.yml whose `zephyr/module.yml` lists blobs
+    is offered, not only the board vendor's.
+  - `zem init` writes `[target]`, `[sdk]` and `[python]` with their default values, so the tool versions are
+    explicit in `zem.toml`.
+- **`zem west build` checks `-b`.** With one board declared nothing changes, and an undeclared `-b` is refused. With
+  several, `-b <board>` says which to build (`west`'s `build.board` default is only written for a single board), and
+  a board that is not in `[target].boards` is refused, since no toolchain was installed for it. A build directory
+  that already exists knows its board, so rebuilding it needs no `-b`. `zem run`, `zem shell` and plain `west` are not
+  checked. Switching boards in one build directory keeps west's own error; use another `-d` or `west build -p`.
+
 ## 0.4.0
 
 ### Changed
