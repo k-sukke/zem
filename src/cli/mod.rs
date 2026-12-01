@@ -1,3 +1,4 @@
+mod build_board;
 mod cache;
 mod doctor;
 mod env;

@@ -220,6 +220,11 @@ zem west flash --esp-device /dev/cu.usbserial-10 --esp-baud-rate 460800
 zem west espressif monitor -d   # serial monitor with backtrace decoding; exit with Ctrl+]
 ```
 
+With several boards in `[target].boards`, `zem west build` needs `-b <board>` (one of the declared boards, with or
+without the CPU cluster) unless the build directory already exists; a board that is not declared is refused. Build one
+board at a time into its own directory if you keep several builds: `zem west build -b <board> -d build-<board>`
+(`zem west flash -d build-<board>`). Plain `west` inside `zem shell` / `zem run` is not checked.
+
 `zem west <args...>` runs the environment's west in the project root, from any subdirectory, and passes the
 arguments through unchanged. zem does not wrap or translate west commands; instead it gives west a project-specific
 configuration (`.zem/west-config`, through `WEST_CONFIG_LOCAL`) with:

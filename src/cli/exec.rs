@@ -53,15 +53,18 @@ const MANAGED_WEST_COMMANDS: &[&str] = &["update", "init"];
 
 /// The west command in `args`, after west's own options (`-v`, `-z <base>`, ...).
 fn west_command(args: &[String]) -> Option<&str> {
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "-z" | "--zephyr-base" => {
-                args.next();
-            }
+    west_command_index(args).map(|i| args[i].as_str())
+}
+
+fn west_command_index(args: &[String]) -> Option<usize> {
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-z" | "--zephyr-base" => i += 1,
             a if a.starts_with('-') => {}
-            a => return Some(a),
+            _ => return Some(i),
         }
+        i += 1;
     }
     None
 }
@@ -74,6 +77,16 @@ pub fn west(ctx: &Context, args: WestArgs) -> Result<ExitCode> {
         return Err(ZemError::WestManaged(command.to_string()));
     }
     let session = open(ctx, "zem west")?;
+    // Only `zem west build` is checked: `zem run` and `zem shell` run whatever the user
+    // types, and the other west commands take no board.
+    if let Some(i) = west_command_index(&args.args).filter(|&i| args.args[i] == "build") {
+        super::build_board::check(
+            &args.args[i + 1..],
+            &session.state,
+            session.project.root(),
+            &session.build_dir(),
+        )?;
+    }
     let env = session
         .env()
         .without_git_repository(&session.config().env.passthrough);

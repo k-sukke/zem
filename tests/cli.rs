@@ -469,6 +469,11 @@ mod synced {
 
     /// Fake stores in ZEM_HOME and a `.zem/state.json` matching the current zem.toml.
     pub fn write_state(sb: &Sandbox) {
+        write_state_boards(sb, &["esp32c3_devkitm"]);
+    }
+
+    /// Like `write_state`, as if sync had resolved these boards (zem.toml is not touched).
+    pub fn write_state_boards(sb: &Sandbox, boards: &[&str]) {
         let home = fs::canonicalize(sb.zem_home.path()).unwrap();
         let ws = home.join("workspaces/ws-test");
         let venv = home.join("venvs/py3.12-test");
@@ -505,12 +510,12 @@ mod synced {
             "zem_version": "test",
             "config_hash": zem::config::content_hash(&config, &manifest),
             "zem_home": home,
-            "targets": [{
-                "board": "esp32c3_devkitm",
+            "targets": boards.iter().map(|b| serde_json::json!({
+                "board": b,
                 "soc": "esp32c3",
                 "arch": "riscv",
                 "toolchains": ["riscv64-zephyr-elf"]
-            }],
+            })).collect::<Vec<_>>(),
             "workspace": { "key": "ws-test", "path": ws },
             "zephyr_base": ws.join("zephyr"),
             "modules": { "hal_espressif": ws.join("modules/hal/espressif") },
@@ -601,6 +606,148 @@ mod synced {
         assert!(out.status.success(), "{out:?}");
         assert!(!cache.exists(), "a changed board must force a reconfigure");
         assert!(String::from_utf8_lossy(&out.stderr).contains("reconfigures"));
+    }
+
+    fn two_boards(sb: &Sandbox) {
+        sb.init("esp32c3_devkitm");
+        write_state_boards(sb, &["esp32c3_devkitm", "esp32s3_devkitc/esp32s3/procpu"]);
+    }
+
+    #[test]
+    fn several_boards_need_b_to_build() {
+        let sb = Sandbox::new();
+        two_boards(&sb);
+        sb.zem()
+            .args(["west", "build"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("needs `-b <board>`"))
+            .stderr(predicate::str::contains("esp32s3_devkitc/esp32s3/procpu"))
+            .stderr(predicate::str::contains(
+                "zem west build -b esp32c3_devkitm",
+            ));
+        // Other west commands take no board.
+        sb.zem().args(["west", "flash"]).assert().success();
+        sb.zem()
+            .args(["west", "build", "--help"])
+            .assert()
+            .success();
+    }
+
+    #[test]
+    fn b_selects_a_declared_board_in_any_spelling() {
+        let sb = Sandbox::new();
+        two_boards(&sb);
+        for form in [
+            vec!["-b", "esp32s3_devkitc"],
+            vec!["-besp32s3_devkitc"],
+            vec!["--board=esp32s3_devkitc/esp32s3/procpu"],
+            vec!["-nb", "esp32s3_devkitc"],
+            vec!["--bo", "esp32c3_devkitm"],
+            vec!["-p", "-b", "esp32c3_devkitm", "--", "-DX=1"],
+        ] {
+            let out = sb
+                .zem()
+                .arg("west")
+                .arg("build")
+                .args(&form)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{form:?}: {out:?}");
+        }
+        // The west config has no default board with several.
+        let text = fs::read_to_string(sb.path().join(".zem/west-config")).unwrap();
+        assert!(!text.contains("board ="), "{text}");
+    }
+
+    #[test]
+    fn an_undeclared_board_is_refused_with_the_declared_ones() {
+        let sb = Sandbox::new();
+        two_boards(&sb);
+        sb.zem()
+            .args(["west", "build", "-b", "xiao_esp32c3"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("not one of the project's boards"))
+            .stderr(predicate::str::contains("esp32c3_devkitm, esp32s3_devkitc"))
+            .stderr(predicate::str::contains("zem sync"));
+        // `--` hands the rest to CMake, which is not checked.
+        sb.zem()
+            .args([
+                "west",
+                "build",
+                "-b",
+                "esp32c3_devkitm",
+                "--",
+                "-b",
+                "other",
+            ])
+            .assert()
+            .success();
+    }
+
+    #[test]
+    fn an_existing_build_directory_needs_no_b() {
+        let sb = Sandbox::new();
+        two_boards(&sb);
+        // The first command writes the west config (and would drop an older cache).
+        sb.zem().args(["west", "flash"]).assert().success();
+        fs::create_dir_all(sb.path().join("build")).unwrap();
+        fs::write(
+            sb.path().join("build/CMakeCache.txt"),
+            "BOARD:STRING=esp32c3_devkitm\n",
+        )
+        .unwrap();
+        sb.zem().args(["west", "build"]).assert().success();
+        sb.zem()
+            .args(["west", "build", "-d", "other"])
+            .assert()
+            .failure();
+        fs::create_dir_all(sb.path().join("other")).unwrap();
+        fs::write(
+            sb.path().join("other/CMakeCache.txt"),
+            "BOARD:STRING=esp32s3_devkitc/esp32s3/procpu\n",
+        )
+        .unwrap();
+        sb.zem()
+            .args(["west", "build", "-d", "other"])
+            .assert()
+            .success();
+        sb.zem()
+            .args(["west", "build", "--build-dir=other"])
+            .assert()
+            .success();
+        // A cache of a board that is no longer declared is refused, not built.
+        fs::write(
+            sb.path().join("other/CMakeCache.txt"),
+            "BOARD:STRING=xiao_esp32c3\n",
+        )
+        .unwrap();
+        sb.zem()
+            .args(["west", "build", "-d", "other"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("xiao_esp32c3"))
+            .stderr(predicate::str::contains("not one of the project's boards"));
+    }
+
+    #[test]
+    fn one_board_builds_without_b_as_before() {
+        let sb = Sandbox::new();
+        sb.init("esp32c3_devkitm");
+        write_state(&sb);
+        sb.zem().args(["west", "build"]).assert().success();
+        sb.zem()
+            .args(["west", "build", "-b", "esp32c3_devkitm"])
+            .assert()
+            .success();
+        sb.zem()
+            .args(["west", "build", "-b", "nope"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("not one of the project's boards"));
+        let text = fs::read_to_string(sb.path().join(".zem/west-config")).unwrap();
+        assert!(text.contains("board = esp32c3_devkitm\n"), "{text}");
     }
 
     #[test]

@@ -255,6 +255,25 @@ pub enum ZemError {
     )]
     WestManaged(String),
 
+    #[error(
+        "`zem west build` needs `-b <board>`: this project declares several boards ({declared})"
+    )]
+    #[diagnostic(
+        code(zem::west::board_required),
+        help("pick one, e.g. `zem west build -b {example}`")
+    )]
+    BoardRequired { declared: String, example: String },
+
+    #[error("board `{board}` is not one of the project's boards ({declared})")]
+    #[diagnostic(
+        code(zem::west::board_not_declared),
+        help(
+            "no toolchain was prepared for it: add it to `[target] boards` in zem.toml and run \
+             `zem sync`, then build it"
+        )
+    )]
+    BoardNotDeclared { board: String, declared: String },
+
     #[error("interactive prompt failed")]
     #[diagnostic(code(zem::prompt))]
     Prompt(#[source] dialoguer::Error),

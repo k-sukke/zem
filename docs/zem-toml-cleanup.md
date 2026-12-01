@@ -10,7 +10,7 @@
 |---|---|---|
 | 1 | `[build]` の削除、テンプレートの整理 | 実装済み |
 | 2 | `[blobs]` の削除（同意は保存せず、sync が毎回聞く／`--accept-blobs`） | 実装済み |
-| 3 | `[target] board` → `boards` 配列（段階 1: 名前だけ、段階 2: 複数 board の解決、段階 3: `-b` の検査） | 段階 1・2 実装済み |
+| 3 | `[target] board` → `boards` 配列（段階 1: 名前だけ、段階 2: 複数 board の解決、段階 3: `-b` の検査） | 段階 1〜3 実装済み |
 
 ## 段階 1: `[build]` の削除とテンプレート
 
@@ -82,3 +82,18 @@
 - **state**: `targets` は board ごとに 1 要素（宣言順）。各要素の `toolchains` はその board のものに `[sdk].toolchains` を足したもの、`board_roots` はプロジェクトの board root（全 board 共通）。和集合は `ProjectState::toolchains()` / `board_roots()` が返す。
 - **出力**: Board ステップは board ごとに 1 行（`✓ <board> (<soc> / <arch>)`、最後の行に所要時間）。HAL が west.yml に無い board は、board ごとに警告する（HAL は今までどおり west.yml が決める）。
 - ブロブは board に依存しない（課題 3）ので変更なし。`zem west build -b <board>` の選択と `build.board` を書く条件（宣言が 1 つのときだけ）は段階 3 / 段階 1 で入れたとおり。
+
+## 課題 4 段階 3: `-b` の検査
+
+`zem west build` だけが対象。ほかの west コマンドには何もしない。
+
+### 決めたこと
+
+- **宣言が 1 つ**: 今までどおり。`-b` 無しで通り（west config の `build.board` が既定になる）、`-b` が宣言外ならエラー。
+- **宣言が 2 つ以上**: west config に `build.board` を書かない（段階 1）。`-b` 無しなら、west に任せず zem が `BoardRequired`（宣言された board の一覧と `zem west build -b <board>` の例）で止める。
+- **`-b` の読み取り**（`parse_build_args`）: `-b X` / `-bX` / `-b=X` / `--board X` / `--board=X`、argparse の省略形（`--bo` 以上）、store_true の短いフラグに続く形（`-nb X`）。複数あれば最後が勝つ（argparse と同じ）。`--` より後ろは CMake の引数なので見ない。`-h` / `--help` のときは検査しない。
+- **突き合わせ**（`is_declared`）: `state.targets` の解決済みの名前と、名前・修飾子を前方一致で比べる（`esp32s3_devkitc` / `esp32s3_devkitc/esp32s3` / `esp32s3_devkitc/esp32s3/procpu` は同じ board、`/appcpu` は別。リビジョンは無視）。宣言外は `BoardNotDeclared`（宣言された board と「zem.toml の `[target] boards` に足して `zem sync`」の案内）。
+- **既存のビルドディレクトリは `-b` 無しでよい**（指示からの追加）: 宣言が複数でも、対象のビルドディレクトリ（`-d` があればそれ、無ければ `<project>/build`）に `CMakeCache.txt` があれば、west がキャッシュから board を読むので `-b` を要求しない。再ビルド（`zem west build`、`-t menuconfig` など）のたびに `-b` を求められるのを避けるため。キャッシュの `BOARD` が宣言外（zem.toml から外した board など）なら `BoardNotDeclared` にする。
+- **対象外**: `zem run` / `zem shell` / `zem env` を適用した素の `west`。任意のコマンドを実行する経路で、引数を解釈できない（`zem west update` が検査されないのと同じ）。
+- board を切り替えたときの west のエラー（`Build directory targets board A, but board B was specified`）と `build.pristine` は、決定どおり zem は触らない。
+- **見ないもの**: `--` の後ろの `-DBOARD=...`、環境変数 `BOARD`、`-h` の省略形（`--he`）。いずれも west / CMake 側の別経路で、宣言外の board を渡せてしまうが、zem は `-b` と既存キャッシュだけを検査する。
