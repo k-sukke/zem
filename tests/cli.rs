@@ -65,7 +65,10 @@ fn init_writes_config_and_gitignore() {
 
     // Written as typed: sync adds the default CPU cluster from the tree.
     let config = fs::read_to_string(sb.path().join("zem.toml")).unwrap();
-    assert!(config.contains(r#"board = "esp32s3_devkitc""#), "{config}");
+    assert!(
+        config.contains(r#"boards = ["esp32s3_devkitc"]"#),
+        "{config}"
+    );
     assert!(!config.contains("[blobs]"), "{config}");
     // Offline, the board's modules are unknown: Zephyr is imported without any.
     let west_yml = fs::read_to_string(sb.path().join("west.yml")).unwrap();
@@ -498,16 +501,16 @@ mod synced {
         let config = fs::read_to_string(sb.path().join("zem.toml")).unwrap();
         let manifest = fs::read_to_string(sb.path().join("west.yml")).unwrap();
         let state = serde_json::json!({
-            "schema": 2,
+            "schema": 3,
             "zem_version": "test",
             "config_hash": zem::config::content_hash(&config, &manifest),
             "zem_home": home,
-            "target": {
+            "targets": [{
                 "board": "esp32c3_devkitm",
                 "soc": "esp32c3",
                 "arch": "riscv",
                 "toolchains": ["riscv64-zephyr-elf"]
-            },
+            }],
             "workspace": { "key": "ws-test", "path": ws },
             "zephyr_base": ws.join("zephyr"),
             "modules": { "hal_espressif": ws.join("modules/hal/espressif") },

@@ -61,7 +61,7 @@ pub fn run(ctx: &Context, args: SyncArgs) -> Result<ExitCode> {
         "\n{} {} is ready for {}",
         style("✓").green().bold(),
         plan.project.name(),
-        state.target.board
+        state.boards().collect::<Vec<_>>().join(", ")
     );
     Ok(ExitCode::SUCCESS)
 }

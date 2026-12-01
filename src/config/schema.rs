@@ -23,7 +23,8 @@ pub struct ZemConfig {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
-    pub board: String,
+    /// The boards to provision, at least one. `zem sync` prepares an environment for all of them.
+    pub boards: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]

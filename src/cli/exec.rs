@@ -151,7 +151,7 @@ pub fn shell(ctx: &Context, args: ShellArgs) -> Result<ExitCode> {
     eprintln!(
         "{} {name} ({}); run `exit` to leave",
         style("entering the zem environment for").dim(),
-        session.state.target.board
+        session.state.boards().collect::<Vec<_>>().join(", ")
     );
     hand_over(cmd)
 }

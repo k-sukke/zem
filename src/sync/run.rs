@@ -504,7 +504,12 @@ fn run_steps(
         .find(|p| p.name == ZEPHYR_PROJECT)
         .map(|p| short(&p.revision).to_string())
         .unwrap_or_else(|| "(imported)".to_string());
-    let target = board_yml::resolve(&ws.zephyr_base, &root_paths, &plan.board, &zephyr_revision)?;
+    let target = board_yml::resolve(
+        &ws.zephyr_base,
+        &root_paths,
+        &plan.boards[0], /* plan() validated: at least one */
+        &zephyr_revision,
+    )?;
     let mut board_detail = format!("{} ({} / {})", target.board, target.soc, target.arch);
     if let Some((project, _)) = module_roots
         .iter()
@@ -675,13 +680,13 @@ fn run_steps(
         zem_version: env!("CARGO_PKG_VERSION").to_string(),
         config_hash: loaded.content_hash.clone(),
         zem_home: home.root().to_path_buf(),
-        target: TargetState {
+        targets: vec![TargetState {
             board: target.board.clone(),
             soc: target.soc.to_string(),
             arch: target.arch,
             toolchains: toolchains.clone(),
             board_roots: board_roots.clone(),
-        },
+        }],
         workspace: StoreRef {
             key: ws_name.clone(),
             path: ws_dir.clone(),
@@ -850,7 +855,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         fs::write(
             root.join("zem.toml"),
-            "[target]\nboard = \"b\"\n[python]\nrequirements = [\"req.txt\"]\n",
+            "[target]\nboards = [\"b\"]\n[python]\nrequirements = [\"req.txt\"]\n",
         )
         .unwrap();
         fs::write(root.join("west.yml"), "manifest: {}\n").unwrap();

@@ -15,8 +15,8 @@ use crate::store::venv;
 pub struct SyncPlan {
     pub project: ProjectDir,
     pub zem_home: PathBuf,
-    /// The board as written in zem.toml.
-    pub board: String,
+    /// The boards as written in zem.toml.
+    pub boards: Vec<String>,
     /// The project's west.yml, as written.
     pub manifest: ProjectManifest,
     /// The workspace, when every revision of west.yml is a commit or pinned by zem.lock.
@@ -57,7 +57,12 @@ pub fn plan(loaded: &LoadedConfig, home: &ZemHome) -> Result<SyncPlan> {
         SdkVersion::Auto => None,
     };
     Ok(SyncPlan {
-        board: cfg.target.board.trim().to_string(),
+        boards: cfg
+            .target
+            .boards
+            .iter()
+            .map(|b| b.trim().to_string())
+            .collect(),
         zem_home: home.root().to_path_buf(),
         project,
         warnings: manifest.warnings.clone(),
@@ -108,7 +113,14 @@ impl SyncPlan {
         };
         let rows = [
             ("project", self.project.root().display().to_string()),
-            ("board", self.board.clone()),
+            (
+                if self.boards.len() == 1 {
+                    "board"
+                } else {
+                    "boards"
+                },
+                self.boards.join(", "),
+            ),
             (
                 "target",
                 format!(
@@ -149,7 +161,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("zem.toml"),
-            "[target]\nboard = \"esp32s3_devkitc\"\n",
+            "[target]\nboards = [\"esp32s3_devkitc\"]\n",
         )
         .unwrap();
         std::fs::write(tmp.path().join("west.yml"), west_yml).unwrap();
@@ -158,12 +170,32 @@ mod tests {
     }
 
     #[test]
+    fn render_labels_the_board_row() {
+        let (tmp, loaded) = project(
+            "manifest:\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n      west-commands: scripts/west-commands.yml\n      revision: main\n",
+        );
+        let home = ZemHome::new(tmp.path().join("zh"));
+        let mut plan = plan(&loaded, &home).unwrap();
+        assert!(
+            plan.render().contains("board          "),
+            "{}",
+            plan.render()
+        );
+        plan.boards = vec!["a".into(), "b".into()];
+        assert!(
+            plan.render().contains("boards         a, b"),
+            "{}",
+            plan.render()
+        );
+    }
+
+    #[test]
     fn branches_leave_the_workspace_to_sync() {
         let (tmp, loaded) = project(
             "manifest:\n  projects:\n    - name: zephyr\n      url: https://x/zephyr\n      west-commands: scripts/west-commands.yml\n      revision: main\n",
         );
         let plan = plan(&loaded, &ZemHome::new(tmp.path().join("zh"))).unwrap();
-        assert_eq!(plan.board, "esp32s3_devkitc");
+        assert_eq!(plan.boards, ["esp32s3_devkitc"]);
         assert!(plan.workspace_dir.is_none());
         let text = plan.render();
         assert!(text.contains("zephyr main, 1 projects"), "{text}");

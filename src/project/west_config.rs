@@ -11,7 +11,8 @@ use crate::platform;
 pub const WEST_CONFIG_FILE: &str = "west-config";
 
 pub struct WestConfigInputs<'a> {
-    pub board: &'a str,
+    /// Written only when one board is declared; with several, `west build -b` picks.
+    pub board: Option<&'a str>,
     pub zephyr_base: &'a Path,
     pub build_dir: &'a Path,
     pub user_cache_dir: &'a Path,
@@ -53,11 +54,14 @@ pub fn render(c: &WestConfigInputs<'_>) -> String {
          base = {base}\n\
          \n\
          [build]\n\
-         board = {board}\n\
+         {board}\
          dir-fmt = {dir_fmt}\n\
          cmake-args = {cmake_args}\n",
         base = ini_escape(&c.zephyr_base.to_string_lossy()),
-        board = build_value(c.board),
+        board = c
+            .board
+            .map(|b| format!("board = {}\n", build_value(b)))
+            .unwrap_or_default(),
         dir_fmt = build_value(&dir_fmt),
         cmake_args = build_value(&cmake_args.join(" ")),
     )
@@ -93,7 +97,7 @@ mod tests {
     #[test]
     fn renders_project_scoped_config() {
         let text = render(&WestConfigInputs {
-            board: "esp32s3_devkitc/esp32s3/procpu",
+            board: Some("esp32s3_devkitc/esp32s3/procpu"),
             zephyr_base: Path::new("/zh/workspaces/ws-1/zephyr"),
             build_dir: Path::new("/p/100%/{x}/build"),
             user_cache_dir: Path::new("/zh/cache/zephyr"),
@@ -129,10 +133,23 @@ mod tests {
     }
 
     #[test]
+    fn no_default_board_without_one() {
+        let text = render(&WestConfigInputs {
+            board: None,
+            zephyr_base: Path::new("/z"),
+            build_dir: Path::new("/p/build"),
+            user_cache_dir: Path::new("/zh/cache"),
+            board_roots: &[],
+        });
+        assert!(!text.contains("board ="), "{text}");
+        assert!(text.contains("dir-fmt = /p/build\n"));
+    }
+
+    #[test]
     fn passes_board_roots() {
         let roots = [PathBuf::from("/p/app"), PathBuf::from("/p/shared boards")];
         let text = render(&WestConfigInputs {
-            board: "acme_sensor",
+            board: Some("acme_sensor"),
             zephyr_base: Path::new("/z"),
             build_dir: Path::new("/p/app/build"),
             user_cache_dir: Path::new("/zh/cache"),
@@ -147,7 +164,7 @@ mod tests {
     #[test]
     fn percent_survives_wests_reads() {
         let text = render(&WestConfigInputs {
-            board: "b",
+            board: Some("b"),
             zephyr_base: Path::new("/z/100%"),
             build_dir: Path::new("/p/100%/build"),
             user_cache_dir: Path::new("/zh/%cache"),

@@ -92,14 +92,26 @@ pub fn parse(path: &Path, text: &str) -> Result<ZemConfig> {
         let old_format = OLD_KEYS
             .iter()
             .any(|k| e.message().contains(&format!("unknown field `{k}`")));
+        let old_board = e.message().contains("unknown field `board`");
+        let help = if old_format {
+            Some(
+                "this zem.toml is from zem 0.3 or older; sources now live in the project's \
+                 west.yml. Recreate it with `zem init --force` (west.yml is never overwritten)"
+                    .to_string(),
+            )
+        } else if old_board {
+            Some(
+                "`[target] board = \"x\"` was replaced by a list: `[target] boards = [\"x\"]` \
+                 (this applies to the [target] section)"
+                    .to_string(),
+            )
+        } else {
+            None
+        };
         ZemError::ConfigParse(Box::new(ConfigParseError {
             path: path.to_path_buf(),
             message: e.message().to_string(),
-            help: old_format.then(|| {
-                "this zem.toml is from zem 0.3 or older; sources now live in the project's \
-                 west.yml. Recreate it with `zem init --force` (west.yml is never overwritten)"
-                    .to_string()
-            }),
+            help,
             span: e.span().map(|r| SourceSpan::from((r.start, r.len()))),
             src: NamedSource::new(path.display().to_string(), text.to_string()),
         }))
@@ -110,7 +122,7 @@ pub fn parse(path: &Path, text: &str) -> Result<ZemConfig> {
 mod tests {
     use super::*;
 
-    const MINIMAL: &str = "[target]\nboard = \"esp32c3_devkitm\"\n";
+    const MINIMAL: &str = "[target]\nboards = [\"esp32c3_devkitm\"]\n";
     const WEST_YML: &str = "manifest:\n  projects: []\n";
 
     #[test]
@@ -129,6 +141,18 @@ mod tests {
                 assert!(e.message.contains("verison"), "{}", e.message);
                 assert!(e.span.is_some());
                 assert!(e.help.is_none());
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_old_board_key_points_to_boards() {
+        let text = "[target]\nboard = \"esp32c3_devkitm\"\n";
+        match parse(Path::new("zem.toml"), text).unwrap_err() {
+            ZemError::ConfigParse(e) => {
+                assert!(e.help.unwrap().contains("boards = [\"x\"]"));
+                assert!(e.span.is_some());
             }
             other => panic!("unexpected error: {other:?}"),
         }

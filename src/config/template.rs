@@ -10,7 +10,7 @@ pub fn render(p: &InitParams<'_>) -> String {
 # Run `zem sync` after editing either file.
 
 [target]
-board = {board}
+boards = [{board}]
 
 [sdk]
 # "auto" follows SDK_VERSION of the selected Zephyr.
@@ -62,6 +62,6 @@ mod tests {
     fn quotes_special_characters() {
         let text = render(&InitParams { board: "a\"b" });
         let cfg = parse(Path::new("zem.toml"), &text).unwrap();
-        assert_eq!(cfg.target.board, "a\"b");
+        assert_eq!(cfg.target.boards, ["a\"b"]);
     }
 }

@@ -259,7 +259,7 @@ mod tests {
     fn config() -> ZemConfig {
         ZemConfig {
             target: Target {
-                board: "esp32c3_devkitm".into(),
+                boards: vec!["esp32c3_devkitm".into()],
             },
             sdk: Default::default(),
             python: Default::default(),
