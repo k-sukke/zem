@@ -1,5 +1,6 @@
 # 対応 MCU 拡張の進捗記録
 
+> zem.toml の整理は [zem-toml-cleanup.md](zem-toml-cleanup.md)
 > 計画: [multi-mcu-readiness.md](multi-mcu-readiness.md)（ステップ S1〜S8 と PR の進め方）
 > 最終更新: 2026-11-28。この文書は作業を中断・再開するための記録で、計画との差分と未解決事項もここに残す
 

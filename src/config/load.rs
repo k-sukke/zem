@@ -119,16 +119,15 @@ mod tests {
         assert_eq!(cfg.python.version, "3.12");
         assert_eq!(cfg.python.build_tools, crate::config::BuildTools::Venv);
         assert!(cfg.blobs.accept.is_empty());
-        assert_eq!(cfg.build.dir.as_str(), "build");
     }
 
     #[test]
     fn unknown_keys_are_rejected_with_span() {
-        let text = format!("{MINIMAL}\n[build]\ndirr = \"out\"\n");
+        let text = format!("{MINIMAL}\n[python]\nverison = \"3\"\n");
         let err = parse(Path::new("zem.toml"), &text).unwrap_err();
         match err {
             ZemError::ConfigParse(e) => {
-                assert!(e.message.contains("dirr"), "{}", e.message);
+                assert!(e.message.contains("verison"), "{}", e.message);
                 assert!(e.span.is_some());
                 assert!(e.help.is_none());
             }

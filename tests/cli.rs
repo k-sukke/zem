@@ -295,7 +295,7 @@ fn sync_reports_config_errors_with_location() {
     let path = sb.path().join("zem.toml");
     let text = fs::read_to_string(&path)
         .unwrap()
-        .replace("[build]\n", "[build]\ndirr = \"x\"\n");
+        .replace("[target]\n", "[target]\ndirr = \"x\"\n");
     fs::write(&path, text).unwrap();
     sb.zem()
         .args(["sync", "--dry-run"])
@@ -526,13 +526,7 @@ mod synced {
     #[test]
     fn west_build_uses_project_west_config_and_isolated_env() {
         let sb = Sandbox::new();
-        let path = sb.path().join("zem.toml");
         sb.init("esp32c3_devkitm");
-        let text = fs::read_to_string(&path).unwrap().replace(
-            "dir = \"build\"\n",
-            "dir = \"build\"\ncmake_args = [\"-DEXTRA=1\"]\n",
-        );
-        fs::write(&path, text).unwrap();
         write_state(&sb);
         let out = sb
             .zem()
@@ -571,7 +565,7 @@ mod synced {
             "{text}"
         );
         assert!(
-            text.contains("-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DEXTRA=1\n"),
+            text.contains("-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF\n"),
             "{text}"
         );
     }
@@ -579,7 +573,6 @@ mod synced {
     #[test]
     fn changed_build_settings_drop_the_cmake_cache() {
         let sb = Sandbox::new();
-        let path = sb.path().join("zem.toml");
         sb.init("esp32c3_devkitm");
         write_state(&sb);
         let cache = sb.path().join("build/CMakeCache.txt");
@@ -591,18 +584,19 @@ mod synced {
         assert!(build().status.success());
         assert!(cache.exists(), "unchanged settings must keep the build");
 
-        let text = fs::read_to_string(&path).unwrap().replace(
-            "dir = \"build\"\n",
-            "dir = \"build\"\ncmake_args = [\"-DEXTRA=1\"]\n",
-        );
-        fs::write(&path, text).unwrap();
-        write_state(&sb);
+        let state_path = sb.path().join(".zem/state.json");
+        let state = fs::read_to_string(&state_path).unwrap();
+        fs::write(
+            &state_path,
+            state.replace(
+                "\"board\": \"esp32c3_devkitm\"",
+                "\"board\": \"esp32c3_devkitm/other\"",
+            ),
+        )
+        .unwrap();
         let out = build();
         assert!(out.status.success(), "{out:?}");
-        assert!(
-            !cache.exists(),
-            "changed cmake-args must force a reconfigure"
-        );
+        assert!(!cache.exists(), "a changed board must force a reconfigure");
         assert!(String::from_utf8_lossy(&out.stderr).contains("reconfigures"));
     }
 

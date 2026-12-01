@@ -264,7 +264,6 @@ mod tests {
             blobs: Default::default(),
             sdk: Default::default(),
             python: Default::default(),
-            build: Default::default(),
             env: Default::default(),
         }
     }

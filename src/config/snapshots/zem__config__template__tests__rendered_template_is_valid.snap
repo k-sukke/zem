@@ -12,8 +12,18 @@ board = "esp32s3_devkitc/esp32s3/procpu"
 # Modules whose binary blob licenses you accept; only their blobs are fetched.
 accept = ["hal_espressif"]
 
+[sdk]
+# "auto" follows SDK_VERSION of the selected Zephyr.
+version = "auto"
+# Installed in addition to the board's.
+toolchains = []
+
 [python]
 version = "3.12"
+# cmake and ninja come from the venv ("host": from PATH).
+build_tools = "venv"
+# The project's own requirements files.
+requirements = []
 
-[build]
-dir = "build"
+# [env.set]
+# ESPTOOL_PORT = "/dev/cu.usbserial-10"
