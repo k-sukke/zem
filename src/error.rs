@@ -26,6 +26,16 @@ pub enum ZemError {
     #[diagnostic(transparent)]
     Board(#[from] BoardError),
 
+    /// Which of several declared boards failed.
+    #[error("cannot resolve board `{board}`")]
+    #[diagnostic(code(zem::board::resolve))]
+    BoardResolve {
+        board: String,
+        #[source]
+        #[diagnostic_source]
+        source: BoardError,
+    },
+
     #[error("{feature} is not supported on {os} yet")]
     #[diagnostic(
         code(zem::unsupported_platform),
