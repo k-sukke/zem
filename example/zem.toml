@@ -1,0 +1,21 @@
+# zem settings. Sources (Zephyr and modules) are in west.yml.
+# Run `zem sync` after editing either file.
+
+[target]
+boards = ["esp32c3_devkitc"]
+
+[sdk]
+# "auto" follows SDK_VERSION of the selected Zephyr.
+version = "auto"
+# Installed in addition to the board's.
+toolchains = []
+
+[python]
+version = "3.12"
+# cmake and ninja come from the venv ("host": from PATH).
+build_tools = "venv"
+# The project's own requirements files.
+requirements = []
+
+# [env.set]
+# ESPTOOL_PORT = "/dev/cu.usbserial-10"
