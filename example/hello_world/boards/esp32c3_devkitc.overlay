@@ -1,0 +1,15 @@
+/*
+ * ESP32-C3-DevKitC USB-C is wired to the on-chip USB Serial/JTAG.
+ * Board DTS defaults the console to uart0 (GPIO20/21 on the headers),
+ * so printf never shows up on the USB monitor without this overlay.
+ */
+/ {
+	chosen {
+		zephyr,console = &usb_serial;
+		zephyr,shell-uart = &usb_serial;
+	};
+};
+
+&usb_serial {
+	status = "okay";
+};
