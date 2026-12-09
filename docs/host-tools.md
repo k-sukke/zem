@@ -65,7 +65,8 @@ FPB-RA6E2 で確かめた手順（2026-12-10）:
 |---|---|---|
 | macOS | `brew install --cask segger-jlink`、または SEGGER の `.pkg` | cask の中身は `.pkg` で、`sudo` のパスワードを聞かれる。端末なしでは入らない（Claude のような非対話の実行では失敗する）。`JLinkExe` は `/usr/local/bin` に入る |
 | Windows | SEGGER のインストーラ | USB ドライバも入る（管理者権限）。ランナーはレジストリの `InstallPath` から探す |
-| Linux | SEGGER の `.deb` / `.rpm` / `.tgz` | udev ルールが入る（root）。`JLinkExe` が PATH に入る |
+| Linux | SEGGER の `.deb` / `.rpm` | udev ルールが入る（root）。`JLinkExe` が PATH に入る |
+| Linux | SEGGER の `.tgz` | 展開するだけでは何も設定されない。同梱の `99-jlink.rules` を `/etc/udev/rules.d/` にコピーして udev のルールを読み直し（`sudo udevadm control -R`）、展開したディレクトリを PATH に足す |
 
 FPB-RA4E1 の J-Link OB（`1366:0101`）には仮想 COM ポートがなく、コンソールは RTT で読む（README の Supported boards）。
 
@@ -78,7 +79,9 @@ FPB-RA4E1 の J-Link OB（`1366:0101`）には仮想 COM ポートがなく、�
 - doctor の案内に OS ごとの入れ方（macOS の `brew install --cask segger-jlink` など）を足す。
 - 実機検証用の VM（Windows・Linux）にも J-Link を入れ、USB パススルーで FPB-RA6E2 を確かめる。
 - J-Link を使わない書き込み: Zephyr v4.2 には Renesas Flash Programmer の `rfp` ランナー（`rfp-cli`、ブートモードのシリアルポート経由）があり、
-  既定にしているのは `xiao_ra4m1` だけ。doctor は PATH の `rfp-cli` を確かめる（Windows のインストーラは PATH に足さない）。
+  既定にしているのは `xiao_ra4m1` だけ。ランナーの探し方は v4.3.0 で変わった。v4.2 までは PATH の `rfp-cli` だけ。v4.3 以降の Windows は、レジストリ
+  `HKLM\SOFTWARE\Classes\rpjfile\shell\Open\command` が指す RFP のフォルダの `rfp-cli.exe`（キーがなければ PATH）。
+  doctor はビルドの `version.h` から Zephyr のバージョンを読み、同じ探し方をする（Windows のインストーラは PATH に足さない）。
   FPB・EK ボードの既定は `jlink`（`ek_ra2a1`・`ek_ra2l1` は pyocd・openocd も挙げる）。
 - FPB-RA4E1・FPB-RA6E2 の RTT（2026-12-10、Zephyr v4.2.0、J-Link 10.12、macOS）で分かった 2 点。zem ではなく Zephyr と J-Link の問題なので、README に回避策を書くだけにした。
   1. `west rtt` が端末からでも `[Errno 22] Invalid argument` で止まる。jlink ランナーが RTT のポートが開くのを待つとき、`connect()` に失敗したソケットで
@@ -119,7 +122,8 @@ FPB-RA4E1 の J-Link OB（`1366:0101`）には仮想 COM ポートがなく、�
 | openocd、blackmagicprobe | CMake が見つけて `runners.yaml` の `config.openocd` / `config.gdb` に書いたパス。PATH は見ない |
 | jlink | Windows: レジストリ `HKCU\Software\SEGGER\J-Link` の `InstallPath`、次に PATH の `JLink.exe`。ほかの OS: PATH の `JLinkExe` だけ |
 | stm32cubeprogrammer | Linux: PATH、次に `~/STMicroelectronics/...`。macOS: アプリ内の決まったパスだけ。Windows: PATH、`%PROGRAMFILES(X86)%`、`%PROGRAMW6432%` |
-| pyocd、probe-rs、nrfutil、nrfjprog、linkserver、dfu-util、rfp（`rfp-cli`） | PATH |
+| rfp | Zephyr v4.3 以降の Windows: レジストリ `HKLM\SOFTWARE\Classes\rpjfile\shell\Open\command` の RFP のフォルダの `rfp-cli.exe`、キーがなければ PATH。それ以外: PATH の `rfp-cli` |
+| pyocd、probe-rs、nrfutil、nrfjprog、linkserver、dfu-util | PATH |
 
 ビルドの `CMakeCache.txt` のボード（`CACHED_BOARD`）が今のボードと違うとき、またはキャッシュがないときは、古いビルドとして一覧を出さない。
 

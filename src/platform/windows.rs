@@ -131,6 +131,23 @@ pub fn jlink_lookup() -> Vec<super::ToolCandidate> {
     candidates
 }
 
+/// From Zephyr v4.3: `rfp-cli.exe` next to the program that opens `.rpj` files
+/// (`HKLM\SOFTWARE\Classes\rpjfile\shell\Open\command`), without checking it exists, or PATH
+/// when that key is missing. Before v4.3: PATH only.
+pub fn rfp_lookup(registry: bool) -> Vec<super::ToolCandidate> {
+    use super::ToolCandidate::{File, OnPath};
+    let program = registry
+        .then(|| registry_default(r"HKLM\SOFTWARE\Classes\rpjfile\shell\Open\command"))
+        .flatten();
+    match program.as_deref().and_then(super::quoted_program) {
+        Some(program) => {
+            let dir = Path::new(program).parent().unwrap_or(Path::new(""));
+            vec![File(dir.join("rfp-cli.exe"))]
+        }
+        None => vec![OnPath("rfp-cli")],
+    }
+}
+
 /// PATH, then `%PROGRAMFILES(X86)%`, then `%PROGRAMW6432%`.
 pub fn stm32cubeprogrammer_lookup() -> Vec<super::ToolCandidate> {
     use super::ToolCandidate::{File, OnPath};
@@ -152,6 +169,24 @@ fn registry_value(key: &str, name: &str) -> Option<String> {
         .output()
         .ok()?;
     parse_reg_query(&String::from_utf8_lossy(&output.stdout), name)
+}
+
+/// The default value of a key (`reg query <key> /ve`). Its name is localized (`(Default)`,
+/// `(既定)`), so the line is found by its type.
+fn registry_default(key: &str) -> Option<String> {
+    let output = std::process::Command::new("reg")
+        .args(["query", key, "/ve"])
+        .output()
+        .ok()?;
+    parse_reg_default(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_reg_default(out: &str) -> Option<String> {
+    out.lines().find_map(|line| {
+        let (_, value) = line.split_once("    REG_SZ    ")?;
+        let value = value.trim();
+        (!value.is_empty()).then(|| value.to_string())
+    })
 }
 
 fn parse_reg_query(out: &str, name: &str) -> Option<String> {
@@ -209,6 +244,18 @@ mod tests {
             Some(r"C:\Program Files\SEGGER\JLink_V794")
         );
         assert_eq!(parse_reg_query("", "InstallPath"), None);
+    }
+
+    #[test]
+    fn parses_reg_query_default_values() {
+        let out = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\rpjfile\\shell\\Open\\command\r\n    (既定)    REG_SZ    \"C:\\Program Files (x86)\\Renesas Electronics\\Programming Tools\\Renesas Flash Programmer V3.20\\RFPV3.exe\" \"%1\"\r\n\r\n";
+        assert_eq!(
+            parse_reg_default(out).as_deref(),
+            Some(
+                r#""C:\Program Files (x86)\Renesas Electronics\Programming Tools\Renesas Flash Programmer V3.20\RFPV3.exe" "%1""#
+            )
+        );
+        assert_eq!(parse_reg_default(""), None);
     }
 
     #[test]

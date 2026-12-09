@@ -79,8 +79,8 @@ fn need(runner: &str) -> Option<Need> {
             get: "install LinkServer from NXP (https://www.nxp.com/linkserver)",
         },
         "rfp" => Host {
-            lookup: |_| on_path("rfp-cli"),
-            get: "install Renesas Flash Programmer (https://www.renesas.com/software-tool/renesas-flash-programmer-programming-gui), which provides rfp-cli, and put rfp-cli on PATH",
+            lookup: |r| platform::rfp_lookup(r.zephyr.is_some_and(|v| v >= (4, 3))),
+            get: "install Renesas Flash Programmer (https://www.renesas.com/software-tool/renesas-flash-programmer-programming-gui), which provides rfp-cli; put it on PATH (Windows with Zephyr v4.3 or later finds it through the registry)",
         },
         "dfu-util" => Host {
             lookup: |_| on_path("dfu-util"),
@@ -99,6 +99,10 @@ struct RunnersYaml {
     /// Only the string values matter (tool paths); lists and maps are skipped.
     #[serde(default, deserialize_with = "string_values")]
     config: BTreeMap<String, String>,
+    /// Zephyr (major, minor) of the build, for runners that look tools up differently by
+    /// release. Not in runners.yaml: read from the build's version.h.
+    #[serde(skip)]
+    zephyr: Option<(u32, u32)>,
 }
 
 fn string_values<'de, D: serde::Deserializer<'de>>(
@@ -130,6 +134,28 @@ fn describe(candidates: &[ToolCandidate]) -> String {
     format!("not found: {}", names.join(", "))
 }
 
+/// Zephyr (major, minor) the build directory was configured with, from its generated version.h.
+fn zephyr_version(build_dir: &Path) -> Option<(u32, u32)> {
+    let header =
+        std::fs::read_to_string(build_dir.join("zephyr/include/generated/zephyr/version.h"))
+            .ok()?;
+    let number = |name: &str| {
+        header.lines().find_map(|line| {
+            let rest = line
+                .strip_prefix("#define")?
+                .trim_start()
+                .strip_prefix(name)?;
+            rest.starts_with(char::is_whitespace)
+                .then(|| rest.trim().parse().ok())
+                .flatten()
+        })
+    };
+    Some((
+        number("KERNEL_VERSION_MAJOR")?,
+        number("KERNEL_VERSION_MINOR")?,
+    ))
+}
+
 /// The board the build directory was last configured for, from CMake's cache.
 fn built_board(build_dir: &Path) -> Option<String> {
     let cache = std::fs::read_to_string(build_dir.join("CMakeCache.txt")).ok()?;
@@ -146,7 +172,7 @@ pub fn checks(build_dir: &Path, board: &str, env: &EnvBuilder) -> Vec<Check> {
     let runners = std::fs::read_to_string(&file)
         .ok()
         .and_then(|text| serde_yaml_ng::from_str::<RunnersYaml>(&text).ok());
-    let Some(runners) = runners else {
+    let Some(mut runners) = runners else {
         return vec![
             Check::new(Status::Info, "runners", "not built yet").hint(Some(
                 "run `zem west build` once to list the board's flash runners",
@@ -166,6 +192,7 @@ pub fn checks(build_dir: &Path, board: &str, env: &EnvBuilder) -> Vec<Check> {
         }
     }
 
+    runners.zephyr = zephyr_version(build_dir);
     let default = runners.flash_runner.as_deref();
     let mut checks = Vec::new();
     for runner in &runners.runners {
@@ -233,6 +260,20 @@ mod tests {
         )
         .unwrap();
         dir
+    }
+
+    #[test]
+    fn reads_the_zephyr_version_of_the_build() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(zephyr_version(dir.path()), None);
+        let generated = dir.path().join("zephyr/include/generated/zephyr");
+        std::fs::create_dir_all(&generated).unwrap();
+        std::fs::write(
+            generated.join("version.h"),
+            "#define ZEPHYR_VERSION_CODE 262656\n#define KERNEL_VERSION_MAJOR            4\n#define KERNEL_VERSION_MINOR            2\n#define KERNEL_VERSION_MINOR_EXTRA 9\n",
+        )
+        .unwrap();
+        assert_eq!(zephyr_version(dir.path()), Some((4, 2)));
     }
 
     fn status(checks: &[Check], title: &str) -> Status {

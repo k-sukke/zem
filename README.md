@@ -433,7 +433,9 @@ twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module 
   - The default runner of `rpi_pico` / `rpi_pico2` is OpenOCD, which you install yourself.
   - The console is on UART0 (GPIO0/1). Build with `-- -DSNIPPET=cdc-acm-console` to get it on the board's USB
     instead. Open the port with any serial terminal, or with the venv's pyserial:
-    `zem run python -m serial.tools.miniterm <port> 115200`.
+    `zem run python -m serial.tools.miniterm <port> 115200`. Other boards may not route that UART to the J-Link OB:
+    on the EK-RA6M5 it is SCI0 on pins P411 (TX) and P410 (RX), whose virtual COM port zem has not checked. Without
+    a port, use RTT (below) or a USB-UART adapter on those pins.
   - For RTT logs over the probe instead, add `segger` to the `name-allowlist` in west.yml and build with
     `-- -DSNIPPET=rtt-console`, then run `zem west rtt -r pyocd`.
 - Renesas RA boards flash the usual Zephyr way, through west:
@@ -441,7 +443,9 @@ twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module 
     [J-Link Software](https://www.segger.com/downloads/jlink/) from SEGGER yourself (its license has to be
     accepted). On macOS, `brew install --cask segger-jlink` works too; it asks for your password. `zem doctor`
     checks that `JLinkExe` (`JLink.exe` on Windows) is found. RA boards of other makers default to other runners
-    (`pyocd` for `arduino_uno_r4`, `rfp` for `xiao_ra4m1`); `zem doctor` lists what the board's build offers.
+    (`pyocd` for `arduino_uno_r4`, `rfp` for `xiao_ra4m1`), and the J-Link Software does not flash those: `rfp`
+    needs `rfp-cli` from Renesas Flash Programmer (on PATH; on Windows, Zephyr v4.3 and later find it through the
+    registry). `zem doctor` lists the runners the board's build offers and checks the default one's tool.
   - The console is the UART named `zephyr,console` in the board's devicetree. On the FPB-RA6E2 the J-Link OB brings
     it out as a virtual COM port (`/dev/cu.usbmodem*` on macOS): open it with any serial terminal, for example
     `zem run python -m serial.tools.miniterm <port> 115200`.
