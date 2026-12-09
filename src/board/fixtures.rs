@@ -104,6 +104,19 @@ const FILES: &[(&str, &str)] = &[
         "soc/renesas/ra/soc.yml",
         "family:\n  - name: renesas_ra\n    series:\n      - name: ra6e2\n        socs:\n          - name: r7fa6e2bb3cfm\n",
     ),
+    // Renesas RX: a board with revisions; twister names only the default one.
+    (
+        "boards/renesas/rsk_rx130/board.yml",
+        "board:\n  name: rsk_rx130\n  vendor: renesas\n  revision:\n    format: custom\n    default: 512kb\n    exact: true\n    revisions:\n      - name: 512kb\n      - name: 128kb\n  socs:\n    - name: r5f51308axfp\n",
+    ),
+    (
+        "boards/renesas/rsk_rx130/rsk_rx130_512kb.yaml",
+        "identifier: rsk_rx130@512kb\nname: RX130 Renesas Starter Kit\ntype: mcu\narch: rx\n",
+    ),
+    (
+        "soc/renesas/rx/soc.yml",
+        "family:\n  - name: rx\n    series:\n      - name: rx130\n        socs:\n          - name: r5f51308axfp\n",
+    ),
     // Host build (posix): `boards:` list form; soc.yml lists SoCs directly under the family.
     (
         "boards/native/native_sim/board.yml",

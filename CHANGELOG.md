@@ -6,10 +6,16 @@ Releases before 0.3.0 are listed on the [GitHub releases page](https://github.co
 
 ### Added
 
-- **Renesas RA.** A third vendor profile (`soc/renesas`, `hal_renesas` plus CMSIS): `fpb_ra6e2`, `ek_ra6m5`,
-  `ek_ra8m1` and any other Renesas board in the tree. Built and flashed on an FPB-RA6E2 with the board's J-Link OB
-  (`zem west flash`, SEGGER J-Link Software installed by the user). `zem doctor` names SEGGER J-Link and Renesas USB
-  devices.
+- **Renesas.** A third vendor profile (`soc/renesas`, `hal_renesas` plus CMSIS on Arm): `fpb_ra6e2`, `fpb_ra4e1`, `ek_ra6m5`,
+  `ek_ra8m1` in `zem init`'s list and other Renesas boards of the tree. Built, flashed and booted on an FPB-RA6E2
+  (console on the J-Link OB's virtual COM port) and an FPB-RA4E1 (console over RTT) with `zem west flash` and the
+  board's J-Link OB; the SEGGER J-Link Software is installed by the user. RX, RZ, R-Car and SmartBond are untested.
+- `zem doctor` names SEGGER J-Link and Renesas USB devices, and checks `rfp-cli` for the `rfp` runner.
+
+### Fixed
+
+- Boards with revisions whose twister file names one revision (`rsk_rx130@512kb`) now get their architecture from
+  it instead of stopping with an unknown architecture.
 
 ## 0.5.0
 

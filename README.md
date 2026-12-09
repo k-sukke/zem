@@ -27,7 +27,8 @@ zem west espressif monitor
 >
 >   Native x86_64 Windows and x86_64 Linux have not been tested on real hardware.
 >   ESP32-S3 / C6 and Raspberry Pi RP2040 / RP2350 (`rpi_pico`, `rpi_pico2`, `xiao_rp2040`) have only been verified
->   to build. A Renesas FPB-RA6E2 (`fpb_ra6e2`) has been built and flashed on macOS (Apple Silicon).
+>   to build. Renesas FPB-RA6E2 (`fpb_ra6e2`) and FPB-RA4E1 (`fpb_ra4e1`) boards have been built,
+>   flashed and booted on macOS (Apple Silicon).
 >   Other SoCs and boards are untested.
 > - Espressif ESP32-series, Raspberry Pi RP2040 / RP2350 and Renesas RA SoCs are supported. zem does not set up the
 >   host tools that flash and monitor Raspberry Pi and Renesas boards: see [Known limitations](#known-limitations).
@@ -415,7 +416,7 @@ used, including boards zem has no entry for (`ttgo_t8c3`, `m5stack_atoms3`, `ada
 |---|---|---|
 | Espressif | ESP32, ESP32-S2, ESP32-S3, ESP32-C2, ESP32-C3, ESP32-C6, ESP32-H2 | `zem west flash`, `zem west espressif monitor` (tools come with `hal_espressif`) |
 | Raspberry Pi | RP2040, RP2350 (Cortex-M33 core by default) | not set up by zem yet (see below) |
-| Renesas | RA family (`fpb_ra6e2`, `ek_ra6m5`, ...) | `zem west flash` with the SEGGER J-Link Software, which you install (see below) |
+| Renesas | RA (tested); RX, RZ, R-Car, SmartBond (build untested) | FPB and EK boards: `zem west flash` with the SEGGER J-Link Software, which you install (see below) |
 
 `zem sync` looks the board up in the fetched Zephyr tree (`board.yml`, `soc.yml` and the board's
 twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module from there.
@@ -435,19 +436,26 @@ twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module 
     `zem run python -m serial.tools.miniterm <port> 115200`.
   - For RTT logs over the probe instead, add `segger` to the `name-allowlist` in west.yml and build with
     `-- -DSNIPPET=rtt-console`, then run `zem west rtt -r pyocd`.
-- Renesas RA boards (FPB and EK) flash through their on-board J-Link OB with the `jlink` runner:
-  - Install the [J-Link Software](https://www.segger.com/downloads/jlink/) from SEGGER yourself (its license has to
-    be accepted). On macOS, `brew install --cask segger-jlink` works too; it asks for your password. `zem doctor`
-    checks that `JLinkExe` (`JLink.exe` on Windows) is found.
-  - The console is on UART0, which the J-Link OB brings out as a virtual COM port (`/dev/cu.usbmodem*` on macOS).
-    Open it with any serial terminal: `zem run python -m serial.tools.miniterm <port> 115200`.
+- Renesas RA boards flash the usual Zephyr way, through west:
+  - FPB and EK boards default to the `jlink` runner through their on-board J-Link OB. Install the
+    [J-Link Software](https://www.segger.com/downloads/jlink/) from SEGGER yourself (its license has to be
+    accepted). On macOS, `brew install --cask segger-jlink` works too; it asks for your password. `zem doctor`
+    checks that `JLinkExe` (`JLink.exe` on Windows) is found. RA boards of other makers default to other runners
+    (`pyocd` for `arduino_uno_r4`, `rfp` for `xiao_ra4m1`); `zem doctor` lists what the board's build offers.
+  - The console is the UART named `zephyr,console` in the board's devicetree. On the FPB-RA6E2 the J-Link OB brings
+    it out as a virtual COM port (`/dev/cu.usbmodem*` on macOS): open it with any serial terminal, for example
+    `zem run python -m serial.tools.miniterm <port> 115200`.
+  - Some J-Link OBs have no virtual COM port (the FPB-RA4E1's). Use RTT over the probe instead: add `segger` to the
+    `name-allowlist` in west.yml, run `zem sync`, and build with
+    `zem west build -- -DSNIPPET=rtt-console -DCONFIG_UART_CONSOLE=n` (with the UART console left on, stdout stays on
+    the UART). Read it with `zem west rtt` or SEGGER's J-Link RTT Viewer.
   - `hal_renesas` has a blob (the SmartBond Bluetooth controller) that RA boards do not need; `zem sync` offers it
-    anyway, and declining it does not affect RA builds.
-  - Other Renesas series (RX, RZ, R-Car, SmartBond) resolve to the same profile but are untested. RZ SoCs with
-    several cores need the CPU cluster in the board name.
+    on every run until accepted, and declining it does not affect RA builds.
+  - Other Renesas series (RX, RZ, R-Car, SmartBond) use the same profile but are untested. RZ and R-Car SoCs with
+    several CPU clusters need the cluster in the board name (`rcar_h3ulcb/r8a77951/a57`).
 - `zem init` offers a short list of common boards; any other board name can be typed in.
 
-As noted above, only `esp32_devkitc` and `xiao_esp32c3` have been tested on real hardware.
+As noted above, only `esp32_devkitc`, `xiao_esp32c3`, `fpb_ra6e2` and `fpb_ra4e1` have been tested on real hardware.
 
 ### Custom boards
 

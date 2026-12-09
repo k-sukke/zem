@@ -67,6 +67,8 @@ FPB-RA6E2 で確かめた手順（2026-12-10）:
 | Windows | SEGGER のインストーラ | USB ドライバも入る（管理者権限）。ランナーはレジストリの `InstallPath` から探す |
 | Linux | SEGGER の `.deb` / `.rpm` / `.tgz` | udev ルールが入る（root）。`JLinkExe` が PATH に入る |
 
+FPB-RA4E1 の J-Link OB（`1366:0101`）には仮想 COM ポートがなく、コンソールは RTT で読む（README の Supported boards）。
+
 入れた直後の最初の `west flash` では、J-Link OB のファームウェアが更新されて USB がつなぎ直され、開いていたシリアルポートが切れた（書き込み自体は成功）。開き直せばよい。
 
 いずれも SEGGER の利用規約への同意が要るので、zem は入れない（§3 の表）。`zem doctor` の Flash の項目が `JLinkExe` の有無を示す。
@@ -75,8 +77,11 @@ FPB-RA6E2 で確かめた手順（2026-12-10）:
 
 - doctor の案内に OS ごとの入れ方（macOS の `brew install --cask segger-jlink` など）を足す。
 - 実機検証用の VM（Windows・Linux）にも J-Link を入れ、USB パススルーで FPB-RA6E2 を確かめる。
-- J-Link を使わない書き込み: Zephyr v4.2 には Renesas Flash Programmer の `rfp` ランナー（`rfp-cli`、ブートモードの UART 経由）があり、
-  既定にしているのは `xiao_ra4m1` だけ。doctor は PATH の `rfp-cli` を確かめる。FPB・EK ボードの `board.cmake` は `jlink` しか挙げない。
+- J-Link を使わない書き込み: Zephyr v4.2 には Renesas Flash Programmer の `rfp` ランナー（`rfp-cli`、ブートモードのシリアルポート経由）があり、
+  既定にしているのは `xiao_ra4m1` だけ。doctor は PATH の `rfp-cli` を確かめる（Windows のインストーラは PATH に足さない）。
+  FPB・EK ボードの既定は `jlink`（`ek_ra2a1`・`ek_ra2l1` は pyocd・openocd も挙げる）。
+- `zem west rtt` の確認: FPB-RA4E1 は端末のない環境で試したため、`west rtt` は `[Errno 22] Invalid argument` で止まり、
+  JLinkRTTLogger も制御ブロックを見つけられなかった。出力は JLinkExe で RTT のバッファを読んで確かめた。端末からの `zem west rtt` は未確認。
 
 ### ツールに関係なく OS 側で要るもの
 

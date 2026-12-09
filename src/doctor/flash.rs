@@ -80,7 +80,7 @@ fn need(runner: &str) -> Option<Need> {
         },
         "rfp" => Host {
             lookup: |_| on_path("rfp-cli"),
-            get: "install Renesas Flash Programmer (https://www.renesas.com/software-tool/renesas-flash-programmer-programming-gui), which provides rfp-cli",
+            get: "install Renesas Flash Programmer (https://www.renesas.com/software-tool/renesas-flash-programmer-programming-gui), which provides rfp-cli, and put rfp-cli on PATH",
         },
         "dfu-util" => Host {
             lookup: |_| on_path("dfu-util"),
