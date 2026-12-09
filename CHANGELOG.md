@@ -2,6 +2,15 @@
 
 Releases before 0.3.0 are listed on the [GitHub releases page](https://github.com/k-sukke/zem/releases).
 
+## Unreleased
+
+### Added
+
+- **Renesas RA.** A third vendor profile (`soc/renesas`, `hal_renesas` plus CMSIS): `fpb_ra6e2`, `ek_ra6m5`,
+  `ek_ra8m1` and any other Renesas board in the tree. Built and flashed on an FPB-RA6E2 with the board's J-Link OB
+  (`zem west flash`, SEGGER J-Link Software installed by the user). `zem doctor` names SEGGER J-Link and Renesas USB
+  devices.
+
 ## 0.5.0
 
 ### Changed

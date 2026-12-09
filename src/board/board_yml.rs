@@ -831,6 +831,17 @@ mod tests {
     }
 
     #[test]
+    fn resolves_renesas_ra_boards() {
+        let tree = fixtures::zephyr_tree();
+        let t = check(tree.path(), "fpb_ra6e2").unwrap();
+        assert_eq!(t.vendor.id, "renesas");
+        assert_eq!(t.board, "fpb_ra6e2");
+        assert_eq!((t.soc.as_str(), t.arch), ("r7fa6e2bb3cfm", Arch::Arm));
+        assert_eq!(t.toolchains, ["arm-zephyr-eabi"]);
+        assert_eq!(t.hal_modules, ["hal_renesas", "cmsis", "cmsis_6"]);
+    }
+
+    #[test]
     fn rp2350_defaults_to_the_arm_core() {
         let tree = fixtures::zephyr_tree();
         let t = check(tree.path(), "rpi_pico2").unwrap();

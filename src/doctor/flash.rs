@@ -78,6 +78,10 @@ fn need(runner: &str) -> Option<Need> {
             lookup: |_| on_path("LinkServer"),
             get: "install LinkServer from NXP (https://www.nxp.com/linkserver)",
         },
+        "rfp" => Host {
+            lookup: |_| on_path("rfp-cli"),
+            get: "install Renesas Flash Programmer (https://www.renesas.com/software-tool/renesas-flash-programmer-programming-gui), which provides rfp-cli",
+        },
         "dfu-util" => Host {
             lookup: |_| on_path("dfu-util"),
             get: "install dfu-util (https://dfu-util.sourceforge.net/) or use your package manager",

@@ -3,7 +3,7 @@
 A CLI that sets up an isolated Zephyr RTOS build and flash environment next to your project's own `west.yml`.
 `west.yml` says which sources you build with (Zephyr, modules, your private repositories and forks); a small
 `zem.toml` says the rest: the board and the host-side tools and environment. Built for the ESP32 series; Raspberry Pi
-RP2040 / RP2350 boards build too.
+RP2040 / RP2350 and Renesas RA boards build too.
 
 ```sh
 zem init --name blinky --board esp32_devkitc
@@ -27,9 +27,10 @@ zem west espressif monitor
 >
 >   Native x86_64 Windows and x86_64 Linux have not been tested on real hardware.
 >   ESP32-S3 / C6 and Raspberry Pi RP2040 / RP2350 (`rpi_pico`, `rpi_pico2`, `xiao_rp2040`) have only been verified
->   to build. Other SoCs and boards are untested.
-> - Espressif ESP32-series and Raspberry Pi RP2040 / RP2350 SoCs are supported. zem does not set up the host tools
->   that flash and monitor Raspberry Pi boards: see [Known limitations](#known-limitations).
+>   to build. A Renesas FPB-RA6E2 (`fpb_ra6e2`) has been built and flashed on macOS (Apple Silicon).
+>   Other SoCs and boards are untested.
+> - Espressif ESP32-series, Raspberry Pi RP2040 / RP2350 and Renesas RA SoCs are supported. zem does not set up the
+>   host tools that flash and monitor Raspberry Pi and Renesas boards: see [Known limitations](#known-limitations).
 > - The only Zephyr version tested is v4.2.0.
 >
 > Please report problems via Issues.
@@ -414,6 +415,7 @@ used, including boards zem has no entry for (`ttgo_t8c3`, `m5stack_atoms3`, `ada
 |---|---|---|
 | Espressif | ESP32, ESP32-S2, ESP32-S3, ESP32-C2, ESP32-C3, ESP32-C6, ESP32-H2 | `zem west flash`, `zem west espressif monitor` (tools come with `hal_espressif`) |
 | Raspberry Pi | RP2040, RP2350 (Cortex-M33 core by default) | not set up by zem yet (see below) |
+| Renesas | RA family (`fpb_ra6e2`, `ek_ra6m5`, ...) | `zem west flash` with the SEGGER J-Link Software, which you install (see below) |
 
 `zem sync` looks the board up in the fetched Zephyr tree (`board.yml`, `soc.yml` and the board's
 twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module from there.
@@ -433,6 +435,16 @@ twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module 
     `zem run python -m serial.tools.miniterm <port> 115200`.
   - For RTT logs over the probe instead, add `segger` to the `name-allowlist` in west.yml and build with
     `-- -DSNIPPET=rtt-console`, then run `zem west rtt -r pyocd`.
+- Renesas RA boards (FPB and EK) flash through their on-board J-Link OB with the `jlink` runner:
+  - Install the [J-Link Software](https://www.segger.com/downloads/jlink/) from SEGGER yourself (its license has to
+    be accepted). On macOS, `brew install --cask segger-jlink` works too; it asks for your password. `zem doctor`
+    checks that `JLinkExe` (`JLink.exe` on Windows) is found.
+  - The console is on UART0, which the J-Link OB brings out as a virtual COM port (`/dev/cu.usbmodem*` on macOS).
+    Open it with any serial terminal: `zem run python -m serial.tools.miniterm <port> 115200`.
+  - `hal_renesas` has a blob (the SmartBond Bluetooth controller) that RA boards do not need; `zem sync` offers it
+    anyway, and declining it does not affect RA builds.
+  - Other Renesas series (RX, RZ, R-Car, SmartBond) resolve to the same profile but are untested. RZ SoCs with
+    several cores need the CPU cluster in the board name.
 - `zem init` offers a short list of common boards; any other board name can be typed in.
 
 As noted above, only `esp32_devkitc` and `xiao_esp32c3` have been tested on real hardware.
@@ -501,7 +513,7 @@ Details and the plan are in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progre
    zem does not download them: some need their own license acceptance. The same goes for OS-level
    USB setup (udev rules on Linux, USB drivers on Windows). See [`docs/host-tools.md`](docs/host-tools.md)
    (Japanese) for the full split and the plan.
-3. **Only Espressif and Raspberry Pi SoCs.** Each vendor is one profile in [`src/vendor/`](src/vendor/); boards of
+3. **Only Espressif, Raspberry Pi and Renesas SoCs.** Each vendor is one profile in [`src/vendor/`](src/vendor/); boards of
    other vendors stop `zem sync` at the Board step.
 4. **Board-specific modules.** `zem init` imports only the SoC's HAL (and CMSIS on Arm). For example
    `rpi_pico/rp2040/w` needs its Wi-Fi chip's `hal_infineon` too: add it to west.yml; sync asks about its blobs.

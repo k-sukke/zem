@@ -53,7 +53,30 @@ uv や Zephyr SDK と同じく `~/.zem/tools` に取得して管理できる。
 | SEGGER J-Link | ダウンロード時に利用規約への同意が要り、無断の再配布は禁止。zem が代わりに同意して取得するのは筋が悪い。Windows では USB ドライバも入る |
 | STM32CubeProgrammer | ST のサイトでライセンス同意と登録（ログインまたはメールアドレス）が要る（要再確認）。インストーラがドライバも入れる |
 | NXP LinkServer | アカウントとライセンス同意が要る |
+| Renesas Flash Programmer（`rfp-cli`） | Renesas のサイトでログインとライセンス同意が要る |
 | nrfutil（Nordic） | 無料で直接ダウンロードできるが、独自ライセンスで再配布の条件がはっきりしない。また `nrfutil device` は内部で J-Link を使うので、§2 に移しても J-Link は利用者が入れる必要がある（要再確認） |
+
+### SEGGER J-Link の入れ方（Renesas RA など）
+
+Renesas の FPB・EK ボードはオンボードの J-Link OB で書き込むので、`jlink` ランナー（既定）に J-Link Software が要る。
+FPB-RA6E2 で確かめた手順（2026-12-10）:
+
+| OS | 入れ方 | 注意 |
+|---|---|---|
+| macOS | `brew install --cask segger-jlink`、または SEGGER の `.pkg` | cask の中身は `.pkg` で、`sudo` のパスワードを聞かれる。端末なしでは入らない（Claude のような非対話の実行では失敗する）。`JLinkExe` は `/usr/local/bin` に入る |
+| Windows | SEGGER のインストーラ | USB ドライバも入る（管理者権限）。ランナーはレジストリの `InstallPath` から探す |
+| Linux | SEGGER の `.deb` / `.rpm` / `.tgz` | udev ルールが入る（root）。`JLinkExe` が PATH に入る |
+
+入れた直後の最初の `west flash` では、J-Link OB のファームウェアが更新されて USB がつなぎ直され、開いていたシリアルポートが切れた（書き込み自体は成功）。開き直せばよい。
+
+いずれも SEGGER の利用規約への同意が要るので、zem は入れない（§3 の表）。`zem doctor` の Flash の項目が `JLinkExe` の有無を示す。
+
+今後の候補（要望が出てから）:
+
+- doctor の案内に OS ごとの入れ方（macOS の `brew install --cask segger-jlink` など）を足す。
+- 実機検証用の VM（Windows・Linux）にも J-Link を入れ、USB パススルーで FPB-RA6E2 を確かめる。
+- J-Link を使わない書き込み: Zephyr v4.2 には Renesas Flash Programmer の `rfp` ランナー（`rfp-cli`、ブートモードの UART 経由）があり、
+  既定にしているのは `xiao_ra4m1` だけ。doctor は PATH の `rfp-cli` を確かめる。FPB・EK ボードの `board.cmake` は `jlink` しか挙げない。
 
 ### ツールに関係なく OS 側で要るもの
 
@@ -85,7 +108,7 @@ uv や Zephyr SDK と同じく `~/.zem/tools` に取得して管理できる。
 | openocd、blackmagicprobe | CMake が見つけて `runners.yaml` の `config.openocd` / `config.gdb` に書いたパス。PATH は見ない |
 | jlink | Windows: レジストリ `HKCU\Software\SEGGER\J-Link` の `InstallPath`、次に PATH の `JLink.exe`。ほかの OS: PATH の `JLinkExe` だけ |
 | stm32cubeprogrammer | Linux: PATH、次に `~/STMicroelectronics/...`。macOS: アプリ内の決まったパスだけ。Windows: PATH、`%PROGRAMFILES(X86)%`、`%PROGRAMW6432%` |
-| pyocd、probe-rs、nrfutil、nrfjprog、linkserver、dfu-util | PATH |
+| pyocd、probe-rs、nrfutil、nrfjprog、linkserver、dfu-util、rfp（`rfp-cli`） | PATH |
 
 ビルドの `CMakeCache.txt` のボード（`CACHED_BOARD`）が今のボードと違うとき、またはキャッシュがないときは、古いビルドとして一覧を出さない。
 
