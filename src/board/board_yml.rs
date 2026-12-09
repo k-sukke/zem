@@ -178,9 +178,24 @@ struct TwisterBoard {
     arch: String,
 }
 
+/// A target without its board revision: `rsk_rx130@512kb/r5f51308axfp` → `rsk_rx130/r5f51308axfp`.
+/// Revisions of one board share its SoC, so they share its architecture.
+fn without_revision(target: &str) -> String {
+    match target.split_once('@') {
+        Some((board, rest)) => match rest.find('/') {
+            Some(i) => format!("{board}{}", &rest[i..]),
+            None => board.to_string(),
+        },
+        None => target.to_string(),
+    }
+}
+
 /// Architecture of a build target, from the twister metadata in the board's directory.
-/// Without a CPU cluster, twister may name the target `board` or `board/soc`.
+/// Without a CPU cluster, twister may name the target `board` or `board/soc`. Twister files
+/// of boards with revisions name one revision (`rsk_rx130@512kb`), which is ignored.
 fn twister_arch(board: &BoardEntry, soc: &str, target: &str) -> Option<Arch> {
+    let target = without_revision(target);
+    let target = target.as_str();
     let with_soc = format!("{}/{soc}", board.name);
     let names: Vec<&str> = if target == board.name || target == with_soc {
         vec![board.name.as_str(), with_soc.as_str()]
@@ -194,7 +209,7 @@ fn twister_arch(board: &BoardEntry, soc: &str, target: &str) -> Option<Arch> {
         .filter(|p| p.extension().is_some_and(|e| e == "yaml"))
         .filter_map(|p| fs::read_to_string(p).ok())
         .filter_map(|text| serde_yaml_ng::from_str::<TwisterBoard>(&text).ok())
-        .find(|t| names.contains(&t.identifier.as_str()))
+        .find(|t| names.contains(&without_revision(&t.identifier).as_str()))
         .and_then(|t| serde_yaml_ng::from_str::<Arch>(&t.arch).ok())
 }
 
@@ -828,6 +843,41 @@ mod tests {
         // Espressif targets get no architecture modules.
         let t = check(tree.path(), "esp32c3_devkitm").unwrap();
         assert_eq!(t.hal_modules, ["hal_espressif"]);
+    }
+
+    #[test]
+    fn resolves_renesas_ra_boards() {
+        let tree = fixtures::zephyr_tree();
+        let t = check(tree.path(), "fpb_ra6e2").unwrap();
+        assert_eq!(t.vendor.id, "renesas");
+        assert_eq!(t.board, "fpb_ra6e2");
+        assert_eq!((t.soc.as_str(), t.arch), ("r7fa6e2bb3cfm", Arch::Arm));
+        assert_eq!(t.toolchains, ["arm-zephyr-eabi"]);
+        assert_eq!(t.hal_modules, ["hal_renesas", "cmsis", "cmsis_6"]);
+    }
+
+    #[test]
+    fn twister_files_of_board_revisions_give_the_arch() {
+        // Zephyr v4.2.0's rsk_rx130: the only twister file names the default revision.
+        let tree = fixtures::zephyr_tree();
+        let t = check(tree.path(), "rsk_rx130").unwrap();
+        assert_eq!((t.vendor.id, t.arch), ("renesas", Arch::Rx));
+        assert_eq!(t.toolchains, ["rx-zephyr-elf"]);
+        assert_eq!(t.hal_modules, ["hal_renesas"]);
+        assert_eq!(
+            check(tree.path(), "rsk_rx130@128kb").unwrap().arch,
+            Arch::Rx
+        );
+    }
+
+    #[test]
+    fn strips_board_revisions() {
+        assert_eq!(without_revision("rsk_rx130@512kb"), "rsk_rx130");
+        assert_eq!(
+            without_revision("nrf9160dk@0.14.0/nrf52811"),
+            "nrf9160dk/nrf52811"
+        );
+        assert_eq!(without_revision("rpi_pico/rp2040/w"), "rpi_pico/rp2040/w");
     }
 
     #[test]

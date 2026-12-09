@@ -3,7 +3,7 @@
 A CLI that sets up an isolated Zephyr RTOS build and flash environment next to your project's own `west.yml`.
 `west.yml` says which sources you build with (Zephyr, modules, your private repositories and forks); a small
 `zem.toml` says the rest: the board and the host-side tools and environment. Built for the ESP32 series; Raspberry Pi
-RP2040 / RP2350 boards build too.
+RP2040 / RP2350 and Renesas RA boards build too.
 
 ```sh
 zem init --name blinky --board esp32_devkitc
@@ -27,9 +27,11 @@ zem west espressif monitor
 >
 >   Native x86_64 Windows and x86_64 Linux have not been tested on real hardware.
 >   ESP32-S3 / C6 and Raspberry Pi RP2040 / RP2350 (`rpi_pico`, `rpi_pico2`, `xiao_rp2040`) have only been verified
->   to build. Other SoCs and boards are untested.
-> - Espressif ESP32-series and Raspberry Pi RP2040 / RP2350 SoCs are supported. zem does not set up the host tools
->   that flash and monitor Raspberry Pi boards: see [Known limitations](#known-limitations).
+>   to build. Renesas FPB-RA6E2 (`fpb_ra6e2`) and FPB-RA4E1 (`fpb_ra4e1`) boards have been built,
+>   flashed and booted on macOS (Apple Silicon).
+>   Other SoCs and boards are untested.
+> - Espressif ESP32-series, Raspberry Pi RP2040 / RP2350 and Renesas RA SoCs are supported. zem does not set up the
+>   host tools that flash and monitor Raspberry Pi and Renesas boards: see [Known limitations](#known-limitations).
 > - The only Zephyr version tested is v4.2.0.
 >
 > Please report problems via Issues.
@@ -414,6 +416,7 @@ used, including boards zem has no entry for (`ttgo_t8c3`, `m5stack_atoms3`, `ada
 |---|---|---|
 | Espressif | ESP32, ESP32-S2, ESP32-S3, ESP32-C2, ESP32-C3, ESP32-C6, ESP32-H2 | `zem west flash`, `zem west espressif monitor` (tools come with `hal_espressif`) |
 | Raspberry Pi | RP2040, RP2350 (Cortex-M33 core by default) | not set up by zem yet (see below) |
+| Renesas | RA (tested); RX, RZ, R-Car, SmartBond (build untested) | FPB and EK boards: `zem west flash` with the SEGGER J-Link Software, which you install (see below) |
 
 `zem sync` looks the board up in the fetched Zephyr tree (`board.yml`, `soc.yml` and the board's
 twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module from there.
@@ -430,12 +433,56 @@ twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module 
   - The default runner of `rpi_pico` / `rpi_pico2` is OpenOCD, which you install yourself.
   - The console is on UART0 (GPIO0/1). Build with `-- -DSNIPPET=cdc-acm-console` to get it on the board's USB
     instead. Open the port with any serial terminal, or with the venv's pyserial:
-    `zem run python -m serial.tools.miniterm <port> 115200`.
+    `zem run python -m serial.tools.miniterm <port> 115200`. Other boards may not route that UART to the J-Link OB:
+    on the EK-RA6M5 it is SCI0 on pins P411 (TX) and P410 (RX), whose virtual COM port zem has not checked. Without
+    a port, use RTT (below) or a USB-UART adapter on those pins.
   - For RTT logs over the probe instead, add `segger` to the `name-allowlist` in west.yml and build with
     `-- -DSNIPPET=rtt-console`, then run `zem west rtt -r pyocd`.
+- Renesas RA boards flash the usual Zephyr way, through west:
+  - FPB and EK boards default to the `jlink` runner through their on-board J-Link OB. Install the
+    [J-Link Software](https://www.segger.com/downloads/jlink/) from SEGGER yourself (its license has to be
+    accepted). On macOS, `brew install --cask segger-jlink` works too; it asks for your password. `zem doctor`
+    checks that `JLinkExe` (`JLink.exe` on Windows) is found. RA boards of other makers default to other runners
+    (`pyocd` for `arduino_uno_r4`, `rfp` for `xiao_ra4m1`), and the J-Link Software does not flash those: `rfp`
+    needs `rfp-cli` from Renesas Flash Programmer (on PATH; on Windows, Zephyr v4.3 and later find it through the
+    registry). `zem doctor` lists the runners the board's build offers and checks the default one's tool.
+  - The console is the UART named `zephyr,console` in the board's devicetree. On the FPB-RA6E2 the J-Link OB brings
+    it out as a virtual COM port (`/dev/cu.usbmodem*` on macOS): open it with any serial terminal, for example
+    `zem run python -m serial.tools.miniterm <port> 115200`.
+  - RTT over the probe works on any of these boards, and is the console on J-Link OBs without a virtual COM port
+    (the FPB-RA4E1's): add `segger` to the `name-allowlist` in west.yml, run `zem sync`, and build with
+    `zem west build -- -DSNIPPET=rtt-console -DCONFIG_UART_CONSOLE=n` (with the UART console left on, stdout stays on
+    the UART). J-Link does not find RTT on its own on the FPB-RA4E1 and FPB-RA6E2: put a J-Link script next to the
+    project that sets where to search (the SRAM of `zephyr,sram` in the board's devicetree; `0x8000` covers the
+    start of it on both boards),
+
+    ```c
+    // rtt.jlinkscript
+    int ConfigTargetSettings(void) {
+      JLINK_ExecCommand("SetRTTSearchRanges 0x20000000 0x8000");
+      return 0;
+    }
+    ```
+
+    and pass it to J-Link's GDB server: `zem west rtt --tool-opt="-scriptfile rtt.jlinkscript"`. On macOS, `west rtt`
+    of Zephyr before v4.4.0 stops with `[Errno 22] Invalid argument` (a socket bug fixed upstream in v4.4.0); there,
+    run the GDB server yourself and read the RTT port with `nc`:
+
+    ```sh
+    JLinkGDBServerCL -device R7FA4E10D -if SWD -speed 4000 -nohalt -rtttelnetport 19021 -scriptfile rtt.jlinkscript
+    nc localhost 19021   # in another terminal
+    ```
+
+    `-device` is the one in the board's `board.cmake` (`R7FA4E10D` for the FPB-RA4E1, `R7FA6E2BB` for the FPB-RA6E2).
+
+    SEGGER's J-Link RTT Viewer works too (set the search range in its settings).
+  - `hal_renesas` has a blob (the SmartBond Bluetooth controller) that RA boards do not need; `zem sync` offers it
+    on every run until accepted, and declining it does not affect RA builds.
+  - Other Renesas series (RX, RZ, R-Car, SmartBond) use the same profile but are untested. RZ and R-Car SoCs with
+    several CPU clusters need the cluster in the board name (`rcar_h3ulcb/r8a77951/a57`).
 - `zem init` offers a short list of common boards; any other board name can be typed in.
 
-As noted above, only `esp32_devkitc` and `xiao_esp32c3` have been tested on real hardware.
+As noted above, only `esp32_devkitc`, `xiao_esp32c3`, `fpb_ra6e2` and `fpb_ra4e1` have been tested on real hardware.
 
 ### Custom boards
 
@@ -501,7 +548,7 @@ Details and the plan are in [`docs/multi-mcu-progress.md`](docs/multi-mcu-progre
    zem does not download them: some need their own license acceptance. The same goes for OS-level
    USB setup (udev rules on Linux, USB drivers on Windows). See [`docs/host-tools.md`](docs/host-tools.md)
    (Japanese) for the full split and the plan.
-3. **Only Espressif and Raspberry Pi SoCs.** Each vendor is one profile in [`src/vendor/`](src/vendor/); boards of
+3. **Only Espressif, Raspberry Pi and Renesas SoCs.** Each vendor is one profile in [`src/vendor/`](src/vendor/); boards of
    other vendors stop `zem sync` at the Board step.
 4. **Board-specific modules.** `zem init` imports only the SoC's HAL (and CMSIS on Arm). For example
    `rpi_pico/rp2040/w` needs its Wi-Fi chip's `hal_infineon` too: add it to west.yml; sync asks about its blobs.

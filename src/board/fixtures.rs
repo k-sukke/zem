@@ -91,6 +91,32 @@ const FILES: &[(&str, &str)] = &[
         "boards/raspberrypi/rpi_pico2/rpi_pico2_rp2350a_hazard3.yaml",
         "identifier: rpi_pico2/rp2350a/hazard3\nname: Raspberry Pi Pico 2 (Hazard3)\ntype: mcu\narch: riscv\n",
     ),
+    // Renesas RA: one Cortex-M core; soc.yml under soc/renesas/ra (siblings: rx, rz, ...).
+    (
+        "boards/renesas/fpb_ra6e2/board.yml",
+        "board:\n  name: fpb_ra6e2\n  full_name: RA6E2 Fast Prototyping Board\n  vendor: renesas\n  socs:\n  - name: r7fa6e2bb3cfm\n",
+    ),
+    (
+        "boards/renesas/fpb_ra6e2/fpb_ra6e2.yaml",
+        "identifier: fpb_ra6e2\nname: Renesas FPB-RA6E2\ntype: mcu\narch: arm\n",
+    ),
+    (
+        "soc/renesas/ra/soc.yml",
+        "family:\n  - name: renesas_ra\n    series:\n      - name: ra6e2\n        socs:\n          - name: r7fa6e2bb3cfm\n",
+    ),
+    // Renesas RX: a board with revisions; twister names only the default one.
+    (
+        "boards/renesas/rsk_rx130/board.yml",
+        "board:\n  name: rsk_rx130\n  vendor: renesas\n  revision:\n    format: custom\n    default: 512kb\n    exact: true\n    revisions:\n      - name: 512kb\n      - name: 128kb\n  socs:\n    - name: r5f51308axfp\n",
+    ),
+    (
+        "boards/renesas/rsk_rx130/rsk_rx130_512kb.yaml",
+        "identifier: rsk_rx130@512kb\nname: RX130 Renesas Starter Kit\ntype: mcu\narch: rx\n",
+    ),
+    (
+        "soc/renesas/rx/soc.yml",
+        "family:\n  - name: rx\n    series:\n      - name: rx130\n        socs:\n          - name: r5f51308axfp\n",
+    ),
     // Host build (posix): `boards:` list form; soc.yml lists SoCs directly under the family.
     (
         "boards/native/native_sim/board.yml",
@@ -126,7 +152,7 @@ const FILES: &[(&str, &str)] = &[
     // The release's own west.yml (trimmed): v4.2.0 has both CMSIS modules.
     (
         "west.yml",
-        "manifest:\n  projects:\n    - name: cmsis\n      path: modules/hal/cmsis\n    - name: cmsis_6\n      path: modules/hal/cmsis_6\n    - name: hal_espressif\n      path: modules/hal/espressif\n    - name: hal_rpi_pico\n      path: modules/hal/rpi_pico\n",
+        "manifest:\n  projects:\n    - name: cmsis\n      path: modules/hal/cmsis\n    - name: cmsis_6\n      path: modules/hal/cmsis_6\n    - name: hal_espressif\n      path: modules/hal/espressif\n    - name: hal_renesas\n      path: modules/hal/renesas\n    - name: hal_rpi_pico\n      path: modules/hal/rpi_pico\n",
     ),
     // A file that defines several boards.
     (
