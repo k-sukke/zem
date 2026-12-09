@@ -80,8 +80,13 @@ FPB-RA4E1 の J-Link OB（`1366:0101`）には仮想 COM ポートがなく、�
 - J-Link を使わない書き込み: Zephyr v4.2 には Renesas Flash Programmer の `rfp` ランナー（`rfp-cli`、ブートモードのシリアルポート経由）があり、
   既定にしているのは `xiao_ra4m1` だけ。doctor は PATH の `rfp-cli` を確かめる（Windows のインストーラは PATH に足さない）。
   FPB・EK ボードの既定は `jlink`（`ek_ra2a1`・`ek_ra2l1` は pyocd・openocd も挙げる）。
-- `zem west rtt` の確認: FPB-RA4E1 は端末のない環境で試したため、`west rtt` は `[Errno 22] Invalid argument` で止まり、
-  JLinkRTTLogger も制御ブロックを見つけられなかった。出力は JLinkExe で RTT のバッファを読んで確かめた。端末からの `zem west rtt` は未確認。
+- FPB-RA4E1 の RTT（2026-12-10、Zephyr v4.2.0、J-Link 10.12、macOS）で分かった 2 点。zem ではなく Zephyr と J-Link の問題なので、README に回避策を書くだけにした。
+  1. `west rtt` が端末からでも `[Errno 22] Invalid argument` で止まる。jlink ランナーが RTT のポートが開くのを待つとき、`connect()` に失敗したソケットで
+     `connect()` をやり直しており、macOS（BSD）ではそれが EINVAL になる。upstream は v4.4.0 で直した（失敗のたびにソケットを作り直す）。v4.3.0 までは未修正。
+  2. J-Link が R7FA4E10D の RTT の制御ブロックを自動では見つけない（JLinkRTTLogger も同じ）。J-Link スクリプトの
+     `SetRTTSearchRanges 0x20000000 0x8000` で探す範囲を渡すと見つかる。`west rtt` の `--tool-opt` は GDB サーバーに渡るので、`-scriptfile` で渡せる。
+  - macOS で v4.4.0 未満のときは、`JLinkGDBServerCL ... -scriptfile` を自分で起動して `nc localhost 19021` で読めることを確かめた。
+    v4.4.0 での `zem west rtt --tool-opt=...` は未確認（zem が確かめているのは v4.2.0 だけ）。
 
 ### ツールに関係なく OS 側で要るもの
 

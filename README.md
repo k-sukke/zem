@@ -448,7 +448,27 @@ twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module 
   - Some J-Link OBs have no virtual COM port (the FPB-RA4E1's). Use RTT over the probe instead: add `segger` to the
     `name-allowlist` in west.yml, run `zem sync`, and build with
     `zem west build -- -DSNIPPET=rtt-console -DCONFIG_UART_CONSOLE=n` (with the UART console left on, stdout stays on
-    the UART). Read it with `zem west rtt` or SEGGER's J-Link RTT Viewer.
+    the UART). On the FPB-RA4E1, J-Link does not find RTT on its own: put a J-Link script next to the project
+    that sets where to search (the SRAM of `zephyr,sram` in the board's devicetree),
+
+    ```c
+    // rtt.jlinkscript
+    int ConfigTargetSettings(void) {
+      JLINK_ExecCommand("SetRTTSearchRanges 0x20000000 0x8000");
+      return 0;
+    }
+    ```
+
+    and pass it to J-Link's GDB server: `zem west rtt --tool-opt="-scriptfile rtt.jlinkscript"`. On macOS, `west rtt`
+    of Zephyr before v4.4.0 stops with `[Errno 22] Invalid argument` (a socket bug fixed upstream in v4.4.0); there,
+    run the GDB server yourself and read the RTT port with `nc`:
+
+    ```sh
+    JLinkGDBServerCL -device R7FA4E10D -if SWD -speed 4000 -nohalt -rtttelnetport 19021 -scriptfile rtt.jlinkscript
+    nc localhost 19021   # in another terminal
+    ```
+
+    SEGGER's J-Link RTT Viewer works too (set the search range in its settings).
   - `hal_renesas` has a blob (the SmartBond Bluetooth controller) that RA boards do not need; `zem sync` offers it
     on every run until accepted, and declining it does not affect RA builds.
   - Other Renesas series (RX, RZ, R-Car, SmartBond) use the same profile but are untested. RZ and R-Car SoCs with
