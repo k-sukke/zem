@@ -8,7 +8,7 @@ Releases before 0.3.0 are listed on the [GitHub releases page](https://github.co
 
 - **Renesas.** A third vendor profile (`soc/renesas`, `hal_renesas` plus CMSIS on Arm): `fpb_ra6e2`, `fpb_ra4e1`, `ek_ra6m5`,
   `ek_ra8m1` in `zem init`'s list and other Renesas boards of the tree. Built, flashed and booted on an FPB-RA6E2
-  (console on the J-Link OB's virtual COM port) and an FPB-RA4E1 (console over RTT; the README has the J-Link
+  (console on the J-Link OB's virtual COM port) and an FPB-RA4E1 (console over RTT; RTT also read on the FPB-RA6E2; the README has the J-Link
   settings it needs and a workaround for `west rtt` on macOS before Zephyr v4.4.0) with `zem west flash` and the
   board's J-Link OB; the SEGGER J-Link Software is installed by the user. RX, RZ, R-Car and SmartBond are untested.
 - `zem doctor` names SEGGER J-Link and Renesas USB devices, and checks `rfp-cli` for the `rfp` runner.

@@ -445,11 +445,12 @@ twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module 
   - The console is the UART named `zephyr,console` in the board's devicetree. On the FPB-RA6E2 the J-Link OB brings
     it out as a virtual COM port (`/dev/cu.usbmodem*` on macOS): open it with any serial terminal, for example
     `zem run python -m serial.tools.miniterm <port> 115200`.
-  - Some J-Link OBs have no virtual COM port (the FPB-RA4E1's). Use RTT over the probe instead: add `segger` to the
-    `name-allowlist` in west.yml, run `zem sync`, and build with
+  - RTT over the probe works on any of these boards, and is the console on J-Link OBs without a virtual COM port
+    (the FPB-RA4E1's): add `segger` to the `name-allowlist` in west.yml, run `zem sync`, and build with
     `zem west build -- -DSNIPPET=rtt-console -DCONFIG_UART_CONSOLE=n` (with the UART console left on, stdout stays on
-    the UART). On the FPB-RA4E1, J-Link does not find RTT on its own: put a J-Link script next to the project
-    that sets where to search (the SRAM of `zephyr,sram` in the board's devicetree),
+    the UART). J-Link does not find RTT on its own on the FPB-RA4E1 and FPB-RA6E2: put a J-Link script next to the
+    project that sets where to search (the SRAM of `zephyr,sram` in the board's devicetree; `0x8000` covers the
+    start of it on both boards),
 
     ```c
     // rtt.jlinkscript
@@ -467,6 +468,8 @@ twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module 
     JLinkGDBServerCL -device R7FA4E10D -if SWD -speed 4000 -nohalt -rtttelnetport 19021 -scriptfile rtt.jlinkscript
     nc localhost 19021   # in another terminal
     ```
+
+    `-device` is the one in the board's `board.cmake` (`R7FA4E10D` for the FPB-RA4E1, `R7FA6E2BB` for the FPB-RA6E2).
 
     SEGGER's J-Link RTT Viewer works too (set the search range in its settings).
   - `hal_renesas` has a blob (the SmartBond Bluetooth controller) that RA boards do not need; `zem sync` offers it
