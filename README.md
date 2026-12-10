@@ -465,9 +465,9 @@ twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module 
     }
     ```
 
-    and pass it to J-Link's GDB server: `zem west rtt --tool-opt="-scriptfile rtt.jlinkscript"`. On macOS, `west rtt`
-    of Zephyr before v4.4.0 stops with `[Errno 22] Invalid argument` (a socket bug fixed upstream in v4.4.0); there,
-    run the GDB server yourself and read the RTT port with `nc`:
+    and pass it to J-Link's GDB server: `zem west rtt --tool-opt="-scriptfile rtt.jlinkscript"` (checked with Zephyr
+    v4.4.0 on the FPB-RA4E1). On macOS, `west rtt` of Zephyr before v4.4.0 stops with `[Errno 22] Invalid argument`
+    (a socket bug fixed upstream in v4.4.0); there, run the GDB server yourself and read the RTT port with `nc`:
 
     ```sh
     JLinkGDBServerCL -device R7FA4E10D -if SWD -speed 4000 -nohalt -rtttelnetport 19021 -scriptfile rtt.jlinkscript
@@ -477,6 +477,10 @@ twister metadata) and takes the SoC, CPU architecture, toolchain and HAL module 
     `-device` is the one in the board's `board.cmake` (`R7FA4E10D` for the FPB-RA4E1, `R7FA6E2BB` for the FPB-RA6E2).
 
     SEGGER's J-Link RTT Viewer works too (set the search range in its settings).
+  - With Zephyr v4.4.0, the FPB-RA4E1 hangs at boot in the HAL's `R_BSP_Init_RTC` (v4.2.0 boots): the board's
+    devicetree enables the sub-clock, and the newer HAL waits for the RTC, which does not come up here. Disabling the
+    sub-clock in an overlay lets it boot (no RTC on the sub-clock then): put `&subclk { status = "disabled"; };` in
+    `boards/fpb_ra4e1.overlay`.
   - `hal_renesas` has a blob (the SmartBond Bluetooth controller) that RA boards do not need; `zem sync` offers it
     on every run until accepted, and declining it does not affect RA builds.
   - Other Renesas series (RX, RZ, R-Car, SmartBond) use the same profile but are untested. RZ and R-Car SoCs with
