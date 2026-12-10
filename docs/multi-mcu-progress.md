@@ -163,6 +163,11 @@ CodeRabbit がレビューしないため、#8 から順にセルフレビュー
    どのツールを隔離環境に整備できるかと理由は `docs/host-tools.md`。pyOCD（run-test の requirements）は対応済み。
    OpenOCD などの取得（§2）と、J-Link などの検出・案内（§3）は長期の課題。
 4. S4b: SDK のバージョンごとの配置（`SdkLayout`）。Zephyr v4.2 は SDK 0.17.2 なので、対応する Zephyr を上げるときに SDK 1.x の実物で確認してから。
+   → 2026-12-10 に対応した。バージョンごとの表（`SdkLayout`）は作らず、リリースと SDK 自身から読む形にした。
+   - 配布名: リリースの `sha256.sum` に並ぶ名前から、`toolchain_[<種類>_]<host>_<toolchain>` に当たる 1 つを選ぶ（0.17: `toolchain_<host>_…`、1.0: `toolchain_gnu_<host>_…`）。
+   - 置き場所: SDK の `cmake/zephyr/gnu/generic.cmake`（なければ `cmake/zephyr/generic.cmake`）の `TOOLCHAIN_HOME`。Zephyr v4.4 の `cmake/toolchain/zephyr/generic.cmake` と同じ順で選ぶ（0.17: SDK の直下、1.0: `gnu/`）。
+   - minimal の名前（`zephyr-sdk-<v>_<host>_minimal`）は 0.16 から変わらず、Zephyr の `west sdk` も同じ名前を使うので、そのままにした。
+   - Zephyr v4.4.0 + SDK 1.0.1 で FPB-RA6E2 の sync → build → flash → 起動を確認。SDK 0.17.2 へのツールチェーンの追加も確認。
 
 ## 8. 残る課題
 

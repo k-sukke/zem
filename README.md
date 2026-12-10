@@ -32,7 +32,8 @@ zem west espressif monitor
 >   Other SoCs and boards are untested.
 > - Espressif ESP32-series, Raspberry Pi RP2040 / RP2350 and Renesas RA SoCs are supported. zem does not set up the
 >   host tools that flash and monitor Raspberry Pi and Renesas boards: see [Known limitations](#known-limitations).
-> - The only Zephyr version tested is v4.2.0.
+> - Zephyr v4.2.0 is the version tested throughout. v4.4.0 (Zephyr SDK 1.0.1) has been built, flashed and booted on an
+>   FPB-RA6E2 on macOS only.
 >
 > Please report problems via Issues.
 
