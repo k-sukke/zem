@@ -90,7 +90,10 @@ FPB-RA4E1 の J-Link OB（`1366:0101`）には仮想 COM ポートがなく、�
      `SetRTTSearchRanges` で探す範囲（SRAM の先頭、`0x20000000`）を渡すと見つかる。範囲 `0x8000` を両方で確かめた（RA6E2 では SRAM 全体の `0xA000` も）。
      制御ブロックはどちらも SRAM の先頭近く（hello world で `0x20000410`）にある。`west rtt` の `--tool-opt` は GDB サーバーに渡るので、`-scriptfile` で渡せる。
   - macOS で v4.4.0 未満のときは、`JLinkGDBServerCL ... -scriptfile` を自分で起動して `nc localhost 19021` で読めることを確かめた。
-    v4.4.0 での `zem west rtt --tool-opt=...` は未確認（zem が確かめているのは v4.2.0 だけ）。
+    v4.4.0 では `zem west rtt --tool-opt="-scriptfile rtt.jlinkscript"` で読めることを FPB-RA4E1 で確かめた（スクリプトなしでは読めないのは同じ）。
+- Zephyr v4.4.0 の `fpb_ra4e1` は起動の途中、HAL の `R_BSP_Init_RTC` の `FSP_HARDWARE_REGISTER_WAIT` で止まる（RTT を使わないビルドでも同じ。v4.2.0 では起動する）。
+  ボードの devicetree は v4.2.0 と同じくサブクロック（`&subclk`）を有効にしており、新しい HAL は RTC のレジスタの更新を待つ。
+  overlay で `&subclk { status = "disabled"; };` にすると起動した。基板にサブクロックの水晶がないのか、ほかの理由かは未確認で、upstream への報告もまだ。
 
 ### ツールに関係なく OS 側で要るもの
 
