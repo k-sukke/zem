@@ -249,7 +249,7 @@ impl WorkspaceStore<'_> {
 
     /// Fetch only the commits the manifest names, shallowly. Servers that refuse to serve a
     /// commit that is not a branch tip get a second, plain update.
-    fn update(&self) -> Result<()> {
+    pub fn update(&self) -> Result<()> {
         let mut cmd = self.west();
         cmd.args(["update", "--narrow", "-o=--depth=1"]);
         if let Err(shallow) = self.runner.run(&mut cmd) {

@@ -1,6 +1,7 @@
 //! The Zephyr version a folder uses: `.zephyr-version`, `ZEM_ZEPHYR_VERSION` and the global
 //! default in `ZEM_HOME/version` (see docs/version-mode-design.md §3, §4).
 
+pub mod boards;
 pub mod env;
 pub mod tags;
 

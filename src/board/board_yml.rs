@@ -82,14 +82,14 @@ struct Series {
     socs: Vec<SocEntry>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct SocEntry {
     name: String,
     #[serde(default)]
     cpuclusters: Vec<Named>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct Named {
     name: String,
 }
@@ -134,15 +134,14 @@ pub fn unique_roots<T>(
     Ok(unique)
 }
 
-/// The board named `name` under `<root>/boards` of any root. Zephyr refuses a board that
-/// more than one board.yml defines, so this does too.
-pub fn find_board(roots: &[PathBuf], name: &str) -> Result<Option<BoardEntry>, BoardError> {
-    let mut found = roots
+/// Every board entry of `board.yml` files under `<root>/boards` of the roots, in order.
+/// `filter` is a cheap pre-filter on the file's text.
+fn read_boards(roots: &[PathBuf], filter: impl Fn(&str) -> bool) -> Vec<BoardEntry> {
+    roots
         .iter()
         .flat_map(|root| files_named(&root.join("boards"), "board.yml"))
         .filter_map(|path| fs::read_to_string(&path).ok().map(|text| (path, text)))
-        // Only a cheap pre-filter: names may be quoted, so the parsed name decides.
-        .filter(|(_, text)| text.contains(name))
+        .filter(|(_, text)| filter(text))
         .filter_map(|(path, text)| {
             let file = serde_yaml_ng::from_str::<BoardFile>(&text).ok()?;
             let dir = path.parent()?.to_path_buf();
@@ -157,7 +156,15 @@ pub fn find_board(roots: &[PathBuf], name: &str) -> Result<Option<BoardEntry>, B
             )
         })
         .flatten()
-        .filter(|b| b.name == name);
+        .collect()
+}
+
+/// The one board named `name` among `boards`. Zephyr refuses a board that more than one
+/// board.yml defines, so this does too.
+fn unique_board<'a>(
+    mut found: impl Iterator<Item = &'a BoardEntry>,
+    name: &str,
+) -> Result<Option<BoardEntry>, BoardError> {
     let Some(first) = found.next() else {
         return Ok(None);
     };
@@ -168,7 +175,14 @@ pub fn find_board(roots: &[PathBuf], name: &str) -> Result<Option<BoardEntry>, B
             second: second.dir.display().to_string(),
         });
     }
-    Ok(Some(first))
+    Ok(Some(first.clone()))
+}
+
+/// The board named `name` under `<root>/boards` of any root.
+pub fn find_board(roots: &[PathBuf], name: &str) -> Result<Option<BoardEntry>, BoardError> {
+    // Only a cheap pre-filter: names may be quoted, so the parsed name decides.
+    let boards = read_boards(roots, |text| text.contains(name));
+    unique_board(boards.iter().filter(|b| b.name == name), name)
 }
 
 /// Twister metadata next to a board.yml (`<board_target>.yaml`).
@@ -241,8 +255,8 @@ pub fn soc_cpuclusters(zephyr_base: &Path, soc: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The SoC's soc.yml entry and the vendor directory holding it (`soc/<dir>/...`).
-fn find_soc(zephyr_base: &Path, soc: &str) -> Option<(SocEntry, String)> {
+/// Every SoC of the tree's `soc/**/soc.yml`, with the vendor directory holding it.
+fn read_socs(zephyr_base: &Path) -> Vec<(SocEntry, String)> {
     let soc_root = zephyr_base.join("soc");
     files_named(&soc_root, "soc.yml")
         .into_iter()
@@ -254,6 +268,13 @@ fn find_soc(zephyr_base: &Path, soc: &str) -> Option<(SocEntry, String)> {
             Some(file.into_socs().map(move |s| (s, dir.clone())))
         })
         .flatten()
+        .collect()
+}
+
+/// The SoC's soc.yml entry and the vendor directory holding it (`soc/<dir>/...`).
+fn find_soc(zephyr_base: &Path, soc: &str) -> Option<(SocEntry, String)> {
+    read_socs(zephyr_base)
+        .into_iter()
         .find(|(s, _)| s.name == soc)
 }
 
@@ -310,14 +331,59 @@ pub fn resolve(
     input: &str,
     zephyr_version: &str,
 ) -> Result<ResolvedTarget, BoardError> {
-    let id = BoardId::parse(input)?;
+    // Reads only the board.yml files that may define the board.
+    let name = BoardId::parse(input)?.name;
     let roots = search_roots(board_roots, zephyr_base);
-    let board = find_board(&roots, &id.name)?.ok_or_else(|| BoardError::NotInZephyr {
-        board: id.name.clone(),
-        version: zephyr_version.to_string(),
-    })?;
-    let soc =
-        match id.soc() {
+    let catalog = Catalog {
+        boards: read_boards(&roots, |text| text.contains(name.as_str())),
+        socs: read_socs(zephyr_base),
+        projects: manifest_projects(zephyr_base),
+    };
+    catalog.resolve(input, zephyr_version)
+}
+
+/// The boards and SoCs of a tree (and the project's board roots), read once, for resolving
+/// many boards (`zem board list`).
+#[derive(Debug, Clone)]
+pub struct Catalog {
+    boards: Vec<BoardEntry>,
+    socs: Vec<(SocEntry, String)>,
+    /// Project names of Zephyr's own west.yml.
+    projects: Vec<String>,
+}
+
+impl Catalog {
+    pub fn load(zephyr_base: &Path, board_roots: &[PathBuf]) -> Self {
+        Catalog {
+            boards: read_boards(&search_roots(board_roots, zephyr_base), |_| true),
+            socs: read_socs(zephyr_base),
+            projects: manifest_projects(zephyr_base),
+        }
+    }
+
+    pub fn boards(&self) -> &[BoardEntry] {
+        &self.boards
+    }
+
+    fn soc(&self, name: &str) -> Option<(SocEntry, String)> {
+        self.socs.iter().find(|(s, _)| s.name == name).cloned()
+    }
+
+    fn clusters(&self, soc: &str) -> Vec<String> {
+        self.soc(soc)
+            .map(|(s, _)| s.cpuclusters.into_iter().map(|c| c.name).collect())
+            .unwrap_or_default()
+    }
+
+    /// See [`resolve`].
+    pub fn resolve(&self, input: &str, zephyr_version: &str) -> Result<ResolvedTarget, BoardError> {
+        let id = BoardId::parse(input)?;
+        let board = unique_board(self.boards.iter().filter(|b| b.name == id.name), &id.name)?
+            .ok_or_else(|| BoardError::NotInZephyr {
+                board: id.name.clone(),
+                version: zephyr_version.to_string(),
+            })?;
+        let soc = match id.soc() {
             Some(name) => board.socs.iter().find(|s| s.name == name).ok_or_else(|| {
                 BoardError::SocNotOnBoard {
                     board: board.name.clone(),
@@ -337,75 +403,73 @@ pub fn resolve(
                         board: input.trim().to_string(),
                         valid: socs
                             .iter()
-                            .flat_map(|s| {
-                                valid_targets(&board, s, &soc_cpuclusters(zephyr_base, &s.name))
-                            })
+                            .flat_map(|s| valid_targets(&board, s, &self.clusters(&s.name)))
                             .collect::<Vec<_>>()
                             .join(", "),
                     });
                 }
             },
         };
-    // The vendor is whoever owns the soc/<dir>/ that defines the SoC; the profile's SoC
-    // table only adds exceptions.
-    let (soc_entry, soc_dir) =
-        find_soc(zephyr_base, &soc.name).ok_or_else(|| BoardError::NotInZephyr {
+        // The vendor is whoever owns the soc/<dir>/ that defines the SoC; the profile's SoC
+        // table only adds exceptions.
+        let (soc_entry, soc_dir) = self.soc(&soc.name).ok_or_else(|| BoardError::NotInZephyr {
             board: format!("{}/{}", board.name, soc.name),
             version: zephyr_version.to_string(),
         })?;
-    let vendor = vendor::by_soc_dir(&soc_dir).ok_or_else(|| BoardError::UnsupportedSoc {
-        board: input.trim().to_string(),
-        soc: soc.name.clone(),
-        soc_dir: soc_dir.clone(),
-        supported: vendor::supported(),
-    })?;
-    let info = vendor.soc(&soc.name);
-    let clusters: Vec<String> = soc_entry.cpuclusters.into_iter().map(|c| c.name).collect();
-    let valid = valid_targets(&board, soc, &clusters);
-
-    let is_valid = |id: &BoardId| {
-        let mut requested = id.clone();
-        requested.revision = None;
-        let requested = requested.to_string();
-        valid.contains(&requested)
-            || (clusters.is_empty() && requested == format!("{}/{}", board.name, soc.name))
-    };
-    let target = if is_valid(&id) {
-        id.clone()
-    } else if let Some(cluster) =
-        default_cluster(&clusters, info.and_then(|i| i.default_cpucluster))
-            .filter(|_| id.qualifiers.len() <= 1)
-    {
-        id.with_qualifiers(&format!("{}/{cluster}", soc.name))
-    } else {
-        return Err(BoardError::InvalidTarget {
+        let vendor = vendor::by_soc_dir(&soc_dir).ok_or_else(|| BoardError::UnsupportedSoc {
             board: input.trim().to_string(),
-            valid: valid.join(", "),
-        });
-    };
+            soc: soc.name.clone(),
+            soc_dir: soc_dir.clone(),
+            supported: vendor::supported(),
+        })?;
+        let info = vendor.soc(&soc.name);
+        let clusters: Vec<String> = soc_entry.cpuclusters.into_iter().map(|c| c.name).collect();
+        let valid = valid_targets(&board, soc, &clusters);
 
-    let mut plain = target.clone();
-    plain.revision = None;
-    let found_arch = twister_arch(&board, &soc.name, &plain.to_string()).or(info.map(|i| i.arch));
-    let arch = found_arch.ok_or_else(|| BoardError::UnknownArch {
-        board: target.to_string(),
-    })?;
-    let mut resolved = build(
-        &target,
-        board.dir,
-        vendor,
-        &soc.name,
-        arch,
-        info.and_then(|i| i.toolchain),
-    )?;
-    let available = manifest_projects(zephyr_base);
-    resolved.hal_modules.extend(
-        arch.modules()
-            .iter()
-            .filter(|m| available.iter().any(|a| a == *m))
-            .map(|m| m.to_string()),
-    );
-    Ok(resolved)
+        let is_valid = |id: &BoardId| {
+            let mut requested = id.clone();
+            requested.revision = None;
+            let requested = requested.to_string();
+            valid.contains(&requested)
+                || (clusters.is_empty() && requested == format!("{}/{}", board.name, soc.name))
+        };
+        let target = if is_valid(&id) {
+            id.clone()
+        } else if let Some(cluster) =
+            default_cluster(&clusters, info.and_then(|i| i.default_cpucluster))
+                .filter(|_| id.qualifiers.len() <= 1)
+        {
+            id.with_qualifiers(&format!("{}/{cluster}", soc.name))
+        } else {
+            return Err(BoardError::InvalidTarget {
+                board: input.trim().to_string(),
+                valid: valid.join(", "),
+            });
+        };
+
+        let mut plain = target.clone();
+        plain.revision = None;
+        let found_arch =
+            twister_arch(&board, &soc.name, &plain.to_string()).or(info.map(|i| i.arch));
+        let arch = found_arch.ok_or_else(|| BoardError::UnknownArch {
+            board: target.to_string(),
+        })?;
+        let mut resolved = build(
+            &target,
+            board.dir,
+            vendor,
+            &soc.name,
+            arch,
+            info.and_then(|i| i.toolchain),
+        )?;
+        resolved.hal_modules.extend(
+            arch.modules()
+                .iter()
+                .filter(|m| self.projects.iter().any(|a| a == *m))
+                .map(|m| m.to_string()),
+        );
+        Ok(resolved)
+    }
 }
 
 #[derive(Debug, Deserialize)]

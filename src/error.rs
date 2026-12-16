@@ -334,7 +334,7 @@ pub enum ZemError {
     #[error("Zephyr {version} is not installed")]
     #[diagnostic(
         code(zem::version::not_installed),
-        help("`zem list --installed` shows the installed versions")
+        help("run `zem install {version}`; `zem list --installed` shows the installed versions")
     )]
     VersionNotInstalled { version: String },
 

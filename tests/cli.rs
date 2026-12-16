@@ -1262,4 +1262,18 @@ mod versions {
         }
         assert!(sb.zem_home.path().join("versions/v4.2.0").is_dir());
     }
+
+    #[test]
+    fn boards_need_an_installed_version() {
+        let sb = Sandbox::new();
+        fs::write(sb.path().join(".zephyr-version"), "v4.2.0\n").unwrap();
+        for args in [&["board", "add", "xiao_esp32c3"][..], &["board", "list"]] {
+            sb.zem()
+                .args(args)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("v4.2.0 is not installed"))
+                .stderr(predicate::str::contains("zem install v4.2.0"));
+        }
+    }
 }
