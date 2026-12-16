@@ -41,14 +41,17 @@ pub fn collect(cwd: &Path) -> Report {
     }
 }
 
-/// Runners of the synced project's last build; nothing before a project is synced.
+/// Runners of the project's last build; nothing before it is built.
 fn flash_checks(cwd: &Path) -> Vec<Check> {
-    match crate::session::Session::load(cwd) {
-        Ok(session) => match session.single_board() {
-            Some(board) => super::flash::checks(&session.build_dir(), board, &session.env()),
-            None => Vec::new(),
-        },
-        Err(_) => Vec::new(),
+    let Ok(session) = crate::session::Session::load(cwd) else {
+        return Vec::new();
+    };
+    let build_dir = session.build_dir();
+    match crate::cli::build_board::cached_board(&build_dir.join("CMakeCache.txt")) {
+        Some(board) if !board.is_empty() => {
+            super::flash::checks(&build_dir, &board, &session.env())
+        }
+        _ => Vec::new(),
     }
 }
 

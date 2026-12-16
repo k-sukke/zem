@@ -251,28 +251,20 @@ pub enum ZemError {
     #[error("`west {0}` is managed by zem")]
     #[diagnostic(
         code(zem::west::managed),
-        help("edit west.yml and run `zem sync` (or `zem sync --update` to move branches forward)")
+        help(
+            "each Zephyr version's workspace is zem's: `zem board add <board>` fetches what a board needs, `zem use <version>` switches versions"
+        )
     )]
     WestManaged(String),
 
-    #[error(
-        "`zem west build` needs `-b <board>`: this project declares several boards ({declared})"
-    )]
-    #[diagnostic(
-        code(zem::west::board_required),
-        help("pick one, e.g. `zem west build -b {example}`")
-    )]
-    BoardRequired { declared: String, example: String },
-
-    #[error("board `{board}` is not one of the project's boards ({declared})")]
-    #[diagnostic(
-        code(zem::west::board_not_declared),
-        help(
-            "no toolchain was prepared for it: add it to `[target] boards` in zem.toml and run \
-             `zem sync`, then build it"
-        )
-    )]
-    BoardNotDeclared { board: String, declared: String },
+    #[error("{board} needs more than Zephyr {version} has here:\n{missing}")]
+    #[diagnostic(code(zem::board::not_ready), help("run `{command}`, then build again"))]
+    BoardNotReady {
+        board: String,
+        version: String,
+        missing: String,
+        command: String,
+    },
 
     #[error("{origin}: `{value}` is not a Zephyr version")]
     #[diagnostic(

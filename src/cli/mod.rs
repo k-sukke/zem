@@ -1,10 +1,11 @@
 mod board;
-mod build_board;
+pub mod build_board;
 mod cache;
 mod doctor;
 mod env;
 mod exec;
 mod init;
+mod provision;
 mod sync;
 mod version;
 
@@ -33,7 +34,7 @@ pub enum Command {
     /// Prepare the Zephyr workspace, Python environment and toolchain
     Sync(sync::SyncArgs),
     /// Run west (build, flash, debug, ...) in the project root inside the isolated
-    /// environment, configured for this project's board, modules and build directory
+    /// environment of the project's Zephyr version; `build` first fetches what the board needs
     #[command(disable_help_flag = true)]
     West(exec::WestArgs),
     /// Print shell commands that activate the environment

@@ -47,8 +47,8 @@ fn hand_over(cmd: std::process::Command) -> Result<ExitCode> {
     Err(platform::run_replacing(cmd))
 }
 
-/// West commands that change which projects the shared workspace has. zem owns them: the
-/// workspace is shared with every project whose manifest is the same.
+/// West commands that change which projects a version's workspace has. zem owns them: the
+/// workspace is shared with every project on the same Zephyr version.
 const MANAGED_WEST_COMMANDS: &[&str] = &["update", "init"];
 
 /// The west command in `args`, after west's own options (`-v`, `-z <base>`, ...).
@@ -76,20 +76,19 @@ pub fn west(ctx: &Context, args: WestArgs) -> Result<ExitCode> {
     {
         return Err(ZemError::WestManaged(command.to_string()));
     }
-    let session = open(ctx, "zem west")?;
+    let mut session = open(ctx, "zem west")?;
     // Only `zem west build` is checked: `zem run` and `zem shell` run whatever the user
     // types, and the other west commands take no board.
-    if let Some(i) = west_command_index(&args.args).filter(|&i| args.args[i] == "build") {
-        super::build_board::check(
+    if let Some(i) = west_command_index(&args.args).filter(|&i| args.args[i] == "build")
+        && let Some(board) = super::build_board::board_for_build(
             &args.args[i + 1..],
-            &session.state,
-            session.project.root(),
+            session.root(),
             &session.build_dir(),
-        )?;
+        )
+    {
+        super::provision::ensure_board(&mut session, &board)?;
     }
-    let env = session
-        .env()
-        .without_git_repository(&session.config().env.passthrough);
+    let env = session.env().without_git_repository(&[]);
     let mut cmd = session.west_command(&env);
     cmd.args(&args.args);
     hand_over(cmd)
@@ -106,10 +105,10 @@ pub fn shell(ctx: &Context, args: ShellArgs) -> Result<ExitCode> {
         .or_else(platform::user_shell)
         .unwrap_or_else(platform::fallback_shell);
     let exe = std::env::current_exe().map_err(ZemError::io("zem"))?;
-    let root = session.project.root();
-    let name = session.project.name();
+    let root = session.root();
+    let name = session.data.name();
     let prompt = format!("(zem:{name}) ");
-    let rc_dir = session.project.state_dir().join("shell");
+    let rc_dir = session.data.shell_dir();
 
     let mut env = session.env();
     env.set(ZEM_SHELL_ENV, root);
@@ -162,9 +161,9 @@ pub fn shell(ctx: &Context, args: ShellArgs) -> Result<ExitCode> {
     let mut cmd = env.command(&program);
     cmd.args(args);
     eprintln!(
-        "{} {name} ({}); run `exit` to leave",
+        "{} {name} (Zephyr {}); run `exit` to leave",
         style("entering the zem environment for").dim(),
-        session.state.boards().collect::<Vec<_>>().join(", ")
+        session.resolved.version
     );
     hand_over(cmd)
 }

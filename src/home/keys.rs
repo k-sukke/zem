@@ -123,6 +123,20 @@ impl VenvKey {
     }
 }
 
+/// A project's data under `projects/`: one directory per project root (canonical path), so
+/// the project itself holds only `.zephyr-version`.
+pub fn project_dir_name(root: &std::path::Path) -> String {
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "root".to_string());
+    format!(
+        "{}-{}",
+        slug(&name, 32),
+        short_hash("zem-project-v1", &[&root.to_string_lossy()])
+    )
+}
+
 /// A project checkout shared by every workspace that has the same URL at the same commit:
 /// `<name>-<url hash>/<commit>` under `checkouts/`.
 pub fn checkout_dir_name(url: &str, commit: &str) -> (String, String) {

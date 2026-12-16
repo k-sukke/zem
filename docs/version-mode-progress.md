@@ -11,7 +11,7 @@
 | 1 | `.zephyr-version`、`zem use` / `current` / `list` | `claude/version-mode-1`（段階 0 の上） | #44 |
 | 2 | `zem install` / `uninstall` | `claude/version-mode-2`（段階 1 の上） | #45 |
 | 3 | `zem board add` / `list` | `claude/version-mode-3`（段階 2 の上） | #46 |
-| 4 | プロジェクトのデータの移動、`Session`、`zem west` の不足検出 | | 未着手 |
+| 4 | プロジェクトのデータの移動、`Session`、`zem west` の不足検出 | `claude/version-mode-4`（段階 3 の上） | 作業中 |
 | 5 | 旧方式の削除、`init`、gc / doctor、README、0.6.0 | | 未着手 |
 
 ## 計画との差分
@@ -91,6 +91,35 @@
   `xiao_rp2040`（hal_rpi_pico、cmsis、cmsis_6、arm-zephyr-eabi、約 37 秒）。その環境の venv / SDK を手で環境変数に設定して、
   `west build -b xiao_esp32c3 zephyr/samples/hello_world` が通った。`zem west` がこの環境を使うのは段階 4 なので、実機確認は段階 4 とまとめて依頼する。
 
+## 段階 4 で決めたこと
+
+- プロジェクトのデータ（west-config、activate スクリプト、shell の rc）は `ZEM_HOME/projects/<フォルダ名>-<正規化したルートのハッシュ>/`
+  に置く。中の `root` ファイルがルートのパスを持つ（段階 5 の gc が消えたプロジェクトを見分ける）。プロジェクトに書くのは
+  `.zephyr-version` だけで、`.zem/` も `.gitignore` の追記もしない（`init` の `.gitignore` は段階 5 で作り直す）。
+- 登録簿は `ZEM_HOME/project-uses.json`（ルート → バージョンと最終使用時刻）。`Session::open` のたびに記録する（同じバージョンで
+  1 時間以内なら書かない）。記録の失敗ではコマンドを止めない。
+- `zem uninstall` の使用者: グローバル既定に加えて、登録簿のプロジェクトのうち、今の `.zephyr-version` がそのバージョンを
+  指すもの。記録が古くても（ファイルを書き換えた、移動した）ファイルの中身で判断する。
+- `Session` はバージョンの環境から組み立てる: venv、SDK、`zephyr_base`。west-config に `build.board` は書かない。BOARD_ROOT は
+  プロジェクトの `boards/` があるときだけ。west-config が変わったら（バージョンの切り替えなど）`build/CMakeCache.txt` を消す。
+- **（仮決め・要確認）未インストールのバージョン**: `zem west` / `run` / `shell` / `env` は暗黙にインストールせず、
+  `zem install <ver>` を案内するエラーにする。
+- **（仮決め・要確認）`zem west build` の確認**: ボードは `-b`、無ければビルドディレクトリ（`-d` か `build/`）の CMakeCache の
+  `BOARD`。`--help` と、ボードが分からないときは何もしない（west に任せる）。zem が解決できないボード（未対応ベンダーなど）も
+  注記だけ出して west に任せる。
+  - 端末あり: 足りない HAL / toolchain / 取得済み HAL の blob を一覧して `[Y/n]` を一度聞く。新しく取った HAL が blob を持って
+    いれば、その後にモジュールごとに聞く（既定は no）。断ったら、blob だけが足りない場合はそのままビルド、それ以外はエラー。
+  - 端末なし: 何も取らず、`zem board add <board> [--accept-blobs]` を案内するエラー。足りないのが blob だけなら警告して続ける。
+- **（仮決め・要確認）`[env]`**: 新方式に `zem.toml` が無いので、strict 隔離・passthrough・追加変数は使えなくなった（提案どおり廃止の
+  扱い）。`zem west` は常に `GIT_DIR` などを落とす。
+- `zem env --path`（新設）: そのシェルの activate スクリプトのパスを表示する。ヒントは `eval "$(zem env)"` / `. (zem env --path)` に。
+- `zem shell` の表示はボード一覧の代わりに Zephyr のバージョンを出す。
+- `zem doctor` の Flash 節は、`build/CMakeCache.txt` のボードで調べる（同期済みの状態ではなく）。Project 節の書き換えは段階 5。
+- `WestManaged`（`west update` / `init` の拒否）は残し、ヘルプを `zem board add` / `zem use` に向けた。
+
+確認: `zem west build -b xiao_esp32c3 -s hello`（実ネットワークで入れた v4.2.2）が通った。`fpb_ra6e2` は、端末なしでは
+`zem board add fpb_ra6e2 --accept-blobs` を案内して止まり、疑似端末で `y` → hal_renesas 取得 → blob を聞く（`n`）→ ビルド成功。
+
 ## 未解決事項
 
 設計 §11 の表を参照。ユーザーの判断待ち:
@@ -98,6 +127,6 @@
 - `[env]` の strict 隔離・passthrough・追加の環境変数の扱い（提案: 廃止）
 - `zem list` の LTS 表示（提案: しない）
 - `checkouts/` の共有を続けるか（提案: やめる）
-- `zem west` などで、バージョンが未インストールのときの挙動（段階 4 で決める）
-- `zem west build` の確認で、新しい HAL の blob をどう聞くか（段階 3 の「計画との差分」。段階 4 で決める）
-- 段階 3 の実機確認（`zem west` が無いので段階 4 とまとめる）
+- `zem west` などで、バージョンが未インストールのときの挙動（段階 4 で仮決め: エラーで `zem install` を案内）
+- `zem west build` の確認で、新しい HAL の blob をどう聞くか（段階 4 で仮決め: 取得後にモジュールごと）
+- 段階 3・4 の実機確認

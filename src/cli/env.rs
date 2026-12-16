@@ -16,6 +16,10 @@ pub struct EnvArgs {
     /// $SHELL; PowerShell on Windows)
     #[arg(long, value_parser = parse_shell)]
     pub shell: Option<ShellKind>,
+
+    /// Print the path of the activate script for that shell instead
+    #[arg(long)]
+    pub path: bool,
 }
 
 fn parse_shell(s: &str) -> std::result::Result<ShellKind, String> {
@@ -31,16 +35,20 @@ pub fn run(ctx: &Context, args: EnvArgs) -> Result<ExitCode> {
             platform::Os::current(),
         )
     });
-    let diff = shell::diff(&EnvBuilder::from_current(), &session.activation_env());
+    if args.path {
+        println!("{}", session.data.activate_path(kind).display());
+        return Ok(ExitCode::SUCCESS);
+    }
+    let diff = shell::diff(&EnvBuilder::from_current(), &session.env());
     print!("{}", shell::render(&diff, kind));
     if std::io::stdout().is_terminal() && kind != ShellKind::Json {
         let hint = match kind {
-            ShellKind::Fish => "zem env | source  (or: source .zem/activate.fish)",
+            ShellKind::Fish => "zem env | source",
             ShellKind::PowerShell => {
-                ". .zem\\activate.ps1  (it also decodes zem's UTF-8 output correctly)"
+                ". (zem env --path)  (it also decodes zem's UTF-8 output correctly)"
             }
-            ShellKind::Cmd => ".zem\\activate.bat",
-            _ => "eval \"$(zem env)\"  (or: . .zem/activate.sh)",
+            ShellKind::Cmd => "call the script `zem env --shell cmd --path` prints",
+            _ => "eval \"$(zem env)\"",
         };
         eprintln!("# to apply: {hint}");
     }

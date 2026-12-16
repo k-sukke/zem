@@ -1,12 +1,6 @@
-//! `zem west build` and the boards `[target].boards` declares. With several boards the west
-//! config has no default board, so `-b` must say which; and a board that was not declared has
-//! no environment (no toolchain was installed for it).
+//! Which board `zem west build` builds, so zem can fetch what the board needs first.
 
 use std::path::Path;
-
-use crate::board::BoardId;
-use crate::error::{Result, ZemError};
-use crate::project::ProjectState;
 
 /// What `west build` was asked to build, from its own arguments (those after `--` are
 /// CMake's).
@@ -89,69 +83,28 @@ pub fn parse_build_args(args: &[String]) -> BuildArgs {
     out
 }
 
-/// Whether `given` (a `-b` value) names one of the declared boards, in the resolved form the
-/// state records. `board`, `board/soc` and `board/soc/cluster` all match a board resolved to
-/// `board/soc/cluster`; the revision does not matter.
-pub fn is_declared(given: &str, declared: &[&str]) -> bool {
-    let Ok(given) = BoardId::parse(given) else {
-        return false;
-    };
-    declared.iter().any(|d| {
-        BoardId::parse(d).is_ok_and(|d| {
-            d.name == given.name
-                && d.qualifiers
-                    .iter()
-                    .zip(&given.qualifiers)
-                    .all(|(a, b)| a == b)
-        })
-    })
-}
-
-/// The check for `zem west build <args>`. `build_dir` is the project's default build
-/// directory, `root` the directory west runs in (where a relative `-d` points).
-pub fn check(args: &[String], state: &ProjectState, root: &Path, build_dir: &Path) -> Result<()> {
+/// The board `west build <args>` builds: `-b`, else the one the build directory's CMake cache
+/// was configured for. `build_dir` is the project's default build directory, `root` the
+/// directory west runs in (where a relative `-d` points). `None` for `--help`, and when west
+/// has no board either (it then says so itself).
+pub fn board_for_build(args: &[String], root: &Path, build_dir: &Path) -> Option<String> {
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        return Ok(());
+        return None;
     }
-    let declared: Vec<&str> = state.boards().collect();
     let parsed = parse_build_args(args);
-    match parsed.board {
-        Some(board) if !is_declared(&board, &declared) => Err(ZemError::BoardNotDeclared {
-            board,
-            declared: declared.join(", "),
-        }),
-        Some(_) => Ok(()),
-        None if declared.len() < 2 => Ok(()),
-        None => {
-            // A build directory that exists already knows its board (west reads the CMake
-            // cache), so rebuilding it needs no `-b`.
-            let dir = parsed
-                .build_dir
-                .map(|d| root.join(d))
-                .unwrap_or_else(|| build_dir.to_path_buf());
-            if let Some(cached) = cached_board(&dir.join("CMakeCache.txt")) {
-                // West builds that board; one that is no longer declared has no toolchain.
-                if is_declared(&cached, &declared) {
-                    Ok(())
-                } else {
-                    Err(ZemError::BoardNotDeclared {
-                        board: cached,
-                        declared: declared.join(", "),
-                    })
-                }
-            } else {
-                Err(ZemError::BoardRequired {
-                    declared: declared.join(", "),
-                    example: declared[0].to_string(),
-                })
-            }
-        }
+    if let Some(board) = parsed.board {
+        return Some(board);
     }
+    let dir = parsed
+        .build_dir
+        .map(|d| root.join(d))
+        .unwrap_or_else(|| build_dir.to_path_buf());
+    cached_board(&dir.join("CMakeCache.txt")).filter(|b| !b.is_empty())
 }
 
 /// The board an existing build directory was configured for; `None` without a cache. A cache
 /// without a `BOARD` entry counts as unknown, which west cannot build either.
-fn cached_board(cache: &Path) -> Option<String> {
+pub fn cached_board(cache: &Path) -> Option<String> {
     let text = std::fs::read_to_string(cache).ok()?;
     Some(
         text.lines()
@@ -222,25 +175,27 @@ mod tests {
     }
 
     #[test]
-    fn declared_boards_match_with_or_without_the_cpu_cluster() {
-        let declared = ["esp32s3_devkitc/esp32s3/procpu", "xiao_esp32c3"];
-        for given in [
-            "esp32s3_devkitc",
-            "esp32s3_devkitc/esp32s3",
-            "esp32s3_devkitc/esp32s3/procpu",
-            "esp32s3_devkitc@1.0.0/esp32s3/procpu",
-            "xiao_esp32c3",
-        ] {
-            assert!(is_declared(given, &declared), "{given}");
-        }
-        for given in [
-            "esp32s3_devkitc/esp32s3/appcpu",
-            "esp32c3_devkitm",
-            "xiao_esp32c3x",
-            "bad name",
-            "",
-        ] {
-            assert!(!is_declared(given, &declared), "{given}");
-        }
+    fn the_board_comes_from_b_or_the_build_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let build = tmp.path().join("build");
+        assert_eq!(board_for_build(&args(&["-p"]), tmp.path(), &build), None);
+        assert_eq!(
+            board_for_build(&args(&["-b", "x"]), tmp.path(), &build).as_deref(),
+            Some("x")
+        );
+        std::fs::create_dir_all(&build).unwrap();
+        std::fs::write(build.join("CMakeCache.txt"), "BOARD:STRING=xiao_esp32c3\n").unwrap();
+        assert_eq!(
+            board_for_build(&args(&[]), tmp.path(), &build).as_deref(),
+            Some("xiao_esp32c3")
+        );
+        assert_eq!(
+            board_for_build(&args(&["-d", "other"]), tmp.path(), &build),
+            None
+        );
+        assert_eq!(
+            board_for_build(&args(&["-b", "x", "--help"]), tmp.path(), &build),
+            None
+        );
     }
 }

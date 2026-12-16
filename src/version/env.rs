@@ -286,6 +286,16 @@ pub fn users(home: &ZemHome, version: &ZephyrVersion) -> Vec<String> {
     {
         users.push(format!("the global default ({})", global.display()));
     }
+    // Projects zem ran in, whose `.zephyr-version` still names the version: the record may
+    // be stale (the file edited, the project moved), so the file decides.
+    for root in crate::store::uses::load(home).projects.keys() {
+        let file = std::path::Path::new(root).join(super::VERSION_FILE);
+        if let Ok(text) = std::fs::read_to_string(&file)
+            && super::parse_file(&file, &text).ok().as_ref() == Some(version)
+        {
+            users.push(root.clone());
+        }
+    }
     users
 }
 

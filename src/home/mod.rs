@@ -123,6 +123,17 @@ impl ZemHome {
         self.versions_dir().join(version)
     }
 
+    /// Per-project data (west config, activate scripts, logs), one directory per project root.
+    pub fn projects_dir(&self) -> PathBuf {
+        self.root.join("projects")
+    }
+
+    /// Which project roots used which Zephyr version, and when (for `zem cache gc` and
+    /// `zem uninstall`).
+    pub fn project_uses_path(&self) -> PathBuf {
+        self.root.join("project-uses.json")
+    }
+
     /// Zephyr's release tags, refreshed daily (`zem list`).
     pub fn zephyr_tags_cache_path(&self) -> PathBuf {
         self.cache_dir().join("zephyr-tags.json")
