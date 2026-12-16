@@ -93,10 +93,43 @@ impl VersionDir {
         venv::west_bin(&self.venv())
     }
 
-    /// The state of a complete install; `None` for a missing or interrupted one.
+    /// The state of a complete install; `None` for a missing or interrupted one. A state
+    /// from another zem (another schema) is an error, so nothing discards that environment.
     pub fn read_state(&self) -> Result<Option<VersionState>> {
-        Ok(fsutil::read_json::<VersionState>(&self.state_path())?
-            .filter(|s| s.schema == STATE_SCHEMA && s.complete))
+        let path = self.state_path();
+        let Some(raw) = fsutil::read_json::<serde_json::Value>(&path)? else {
+            return Ok(None);
+        };
+        if raw.get("complete").and_then(|c| c.as_bool()) != Some(true) {
+            return Ok(None);
+        }
+        let schema = raw.get("schema").and_then(|s| s.as_u64());
+        if schema != Some(u64::from(STATE_SCHEMA)) {
+            return Err(ZemError::CorruptState {
+                path,
+                message: format!(
+                    "schema {} is not {STATE_SCHEMA}; another zem release installed this version",
+                    schema.map_or("missing".to_string(), |s| s.to_string())
+                ),
+            });
+        }
+        serde_json::from_value(raw)
+            .map(Some)
+            .map_err(|e| ZemError::CorruptState {
+                path,
+                message: e.to_string(),
+            })
+    }
+
+    /// Unmarks the install first, so an environment a failed removal leaves behind never
+    /// counts as installed.
+    fn discard(&self, home: &ZemHome) -> Result<()> {
+        match std::fs::remove_file(self.state_path()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(ZemError::io(self.state_path())(e)),
+        }
+        gc::discard(home, &self.dir)
     }
 
     pub fn write_state(&self, state: &VersionState) -> Result<()> {
@@ -165,12 +198,16 @@ pub fn install(home: &ZemHome, version: &ZephyrVersion, verbose: bool) -> Result
         return Ok(InstallOutcome::AlreadyInstalled);
     }
     let _lock = vdir.lock(home)?;
-    // Another zem may have finished it while this one waited for the lock.
-    if vdir.read_state()?.is_some() {
-        return Ok(InstallOutcome::AlreadyInstalled);
+    // Another zem may have finished it while this one waited for the lock. An unparsable
+    // state (not another schema, which read_state refuses) is an interrupted install.
+    match vdir.read_state() {
+        Ok(Some(_)) => return Ok(InstallOutcome::AlreadyInstalled),
+        Ok(None) => {}
+        Err(ZemError::CorruptState { message, .. }) if !message.contains("schema") => {}
+        Err(e) => return Err(e),
     }
     if vdir.dir.exists() {
-        gc::discard(home, &vdir.dir)?;
+        vdir.discard(home)?;
     }
     fsutil::create_dir_all(&vdir.dir)?;
     for dir in [home.locks_dir(), home.cache_dir()] {
@@ -230,7 +267,11 @@ fn install_steps(
         .projects
         .get(ZEPHYR_PROJECT)
         .map(|p| p.commit.clone())
-        .unwrap_or_default();
+        .filter(|c| !c.is_empty())
+        .ok_or_else(|| ZemError::CorruptState {
+            path: ws_dir.clone(),
+            message: "west resolved no zephyr commit".to_string(),
+        })?;
     steps.done(format!(
         "zephyr @ {}",
         &zephyr_commit[..zephyr_commit.len().min(12)]
@@ -295,7 +336,13 @@ pub fn uninstall(home: &ZemHome, version: &ZephyrVersion) -> Result<()> {
         });
     }
     let _lock = vdir.lock(home)?;
-    gc::discard(home, &vdir.dir)
+    // Another zem may have removed it while this one waited for the lock.
+    if !vdir.dir.exists() {
+        return Err(ZemError::VersionNotInstalled {
+            version: version.to_string(),
+        });
+    }
+    vdir.discard(home)
 }
 
 /// Every version directory with a complete install, with its state.
@@ -313,6 +360,35 @@ pub fn installed_states(home: &ZemHome) -> Vec<(VersionDir, VersionState)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn states_from_other_releases_are_kept_and_uninstall_unmarks_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = ZemHome::new(tmp.path().to_path_buf());
+        let v = ZephyrVersion::parse("v4.2.0").unwrap();
+        let vdir = VersionDir::new(&home, &v);
+        fsutil::create_dir_all(&vdir.dir).unwrap();
+        let write = |text: &str| std::fs::write(vdir.state_path(), text).unwrap();
+
+        write(r#"{"complete": false}"#);
+        assert!(vdir.read_state().unwrap().is_none());
+        assert!(!super::super::is_installed(&home, &v));
+        // Another schema: an error, yet installed (nothing may discard it).
+        write(r#"{"schema": 2, "complete": true}"#);
+        assert!(vdir.read_state().is_err());
+        assert!(super::super::is_installed(&home, &v));
+        assert!(installed_states(&home).is_empty());
+        // Unparsable: not installed.
+        write("{");
+        assert!(!super::super::is_installed(&home, &v));
+
+        uninstall(&home, &v).unwrap();
+        assert!(!vdir.dir.exists());
+        assert!(matches!(
+            uninstall(&home, &v),
+            Err(ZemError::VersionNotInstalled { .. })
+        ));
+    }
 
     #[test]
     fn manifest_imports_nothing_until_a_hal_is_added() {

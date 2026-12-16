@@ -352,16 +352,12 @@ pub fn require(start: &Path, home: &ZemHome) -> Result<Resolved> {
 
 /// A version is installed once its environment is complete (`state.json` says so).
 pub fn is_installed(home: &ZemHome, version: &ZephyrVersion) -> bool {
-    #[derive(serde::Deserialize)]
-    struct Marker {
-        #[serde(default)]
-        complete: bool,
+    // A state another zem release wrote still counts: the environment is there.
+    match env::VersionDir::new(home, version).read_state() {
+        Ok(state) => state.is_some(),
+        Err(ZemError::CorruptState { message, .. }) => message.contains("schema"),
+        Err(_) => false,
     }
-    let path = home.version_dir(&version.to_string()).join("state.json");
-    matches!(
-        fsutil::read_json::<Marker>(&path),
-        Ok(Some(Marker { complete: true }))
-    )
 }
 
 /// Installed versions, releases newest first, then commits.

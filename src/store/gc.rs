@@ -161,6 +161,27 @@ fn references(home: &ZemHome, registry: &Registry) -> (References, Vec<PathBuf>,
     (refs, live, stale)
 }
 
+/// Locks every version directory that has one free; `false` when one is busy or its state
+/// cannot be read (its SDK and toolchains are then unknown).
+fn lock_versions(home: &ZemHome) -> Result<(Vec<FileLock>, bool)> {
+    let mut guards = Vec::new();
+    let mut settled = true;
+    for (name, _) in subdirs(&home.versions_dir()) {
+        let Some(version) = crate::version::ZephyrVersion::parse(&name) else {
+            continue;
+        };
+        match super::try_lock(home, &crate::version::env::lock_name(&version))? {
+            Some(guard) => guards.push(guard),
+            None => settled = false,
+        }
+        let vdir = crate::version::env::VersionDir::new(home, &version);
+        if vdir.read_state().is_err() {
+            settled = false;
+        }
+    }
+    Ok((guards, settled))
+}
+
 fn subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
     let mut dirs: Vec<_> = fs::read_dir(dir)
         .into_iter()
@@ -411,6 +432,10 @@ impl GcReport {
 pub fn collect(home: &ZemHome, dry_run: bool) -> Result<GcReport> {
     // Held throughout, so no sync can register a new reference while we decide.
     let _registry_lock = super::lock(home, "registry")?;
+    // Installs and `zem board add` hold their version's lock from fetching an SDK or a
+    // toolchain until recording it, so holding every version lock keeps those references
+    // stable. If one is busy (or a state is unreadable), SDKs and toolchains stay this time.
+    let (_version_locks, versions_settled) = lock_versions(home)?;
     let mut registry = registry::load(home)?;
     let (refs, _, stale) = references(home, &registry);
     if !dry_run && !stale.is_empty() {
@@ -436,6 +461,10 @@ pub fn collect(home: &ZemHome, dry_run: bool) -> Result<GcReport> {
                 .path
                 .parent()
                 .is_some_and(|p| removed_sdks.contains(p));
+        if !versions_settled && matches!(store.kind, Kind::Sdk | Kind::Toolchain) {
+            report.busy.push(store);
+            continue;
+        }
         if store.kind == Kind::Sdk {
             store.size = fsutil::dir_size(&store.path);
         } else if inside_removed_sdk {
