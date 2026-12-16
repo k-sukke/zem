@@ -15,6 +15,12 @@ Releases before 0.3.0 are listed on the [GitHub releases page](https://github.co
 
 ### Fixed
 
+- **Zephyr SDK 1.x.** `zem sync` failed for Zephyr v4.4 (SDK 1.0.1) with no asset
+  `toolchain_macos-aarch64_arm-zephyr-eabi`: SDK 1.0 renamed its toolchain assets
+  (`toolchain_gnu_<host>_<toolchain>`) and keeps toolchains under `gnu/`. zem no longer spells either out per
+  release: it takes the toolchain asset from the names in the release's `sha256.sum` and unpacks it where the SDK's
+  own cmake (`TOOLCHAIN_HOME` in `cmake/zephyr[/gnu]/generic.cmake`) looks for toolchains. SDK 0.17 is unchanged.
+
 - Boards with revisions whose twister file names one revision (`rsk_rx130@512kb`) now get their architecture from
   it instead of stopping with an unknown architecture.
 

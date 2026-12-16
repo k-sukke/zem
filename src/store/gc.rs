@@ -244,7 +244,8 @@ fn scan(home: &ZemHome, refs: &References) -> Vec<Store> {
         };
         let lock = Some(format!("sdk-{version}"));
         let mut toolchain_size = 0;
-        for (tc, tc_path) in subdirs(&path) {
+        let toolchains = sdk::toolchain_home(&path).unwrap_or_else(|| path.clone());
+        for (tc, tc_path) in subdirs(&toolchains) {
             if tc.starts_with(STAGING_PREFIX) {
                 if is_old(&tc_path) {
                     stores.push(leftover(format!("{name}/{tc}"), tc_path, None));
