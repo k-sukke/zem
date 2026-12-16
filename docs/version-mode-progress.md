@@ -7,7 +7,7 @@
 
 | 段階 | 内容 | ブランチ / PR | 状態 |
 |---|---|---|---|
-| 0 | 設計メモ | `claude/version-mode-design`（#42 `claude/sdk-1x` の上） | PR 作成 |
+| 0 | 設計メモ | `claude/version-mode-design`（#42 `claude/sdk-1x` の上） | #43 |
 | 1 | `.zephyr-version`、`zem use` / `current` / `list` | | 未着手 |
 | 2 | `zem install` / `uninstall` | | 未着手 |
 | 3 | `zem board add` / `list` | | 未着手 |
