@@ -136,11 +136,6 @@ pub fn env_key_eq(a: &OsStr, b: &OsStr) -> bool {
     imp::env_key_eq(a, b)
 }
 
-/// Variables kept by the strict (allowlist) isolation mode. A trailing `*` matches a prefix.
-pub fn strict_env_allowlist() -> &'static [&'static str] {
-    imp::STRICT_ENV_ALLOWLIST
-}
-
 /// Path rendered for CMake `-D` values, which mis-handle backslashes.
 pub fn to_cmake_path(p: &Path) -> String {
     imp::to_cmake_path(p)

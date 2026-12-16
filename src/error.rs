@@ -1,7 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use miette::{Diagnostic, NamedSource, SourceSpan};
+use miette::Diagnostic;
 use thiserror::Error;
 
 use crate::board::BoardError;
@@ -10,31 +10,9 @@ pub type Result<T, E = ZemError> = std::result::Result<T, E>;
 
 #[derive(Debug, Error, Diagnostic)]
 pub enum ZemError {
-    #[error("zem.toml not found in {} or any parent directory", start.display())]
-    #[diagnostic(code(zem::config::not_found), help("run `zem init` to create one"))]
-    ConfigNotFound { start: PathBuf },
-
-    #[error(transparent)]
-    #[diagnostic(transparent)]
-    ConfigParse(Box<ConfigParseError>),
-
-    #[error("invalid zem.toml:{}", bullet_list(.problems))]
-    #[diagnostic(code(zem::config::invalid))]
-    ConfigInvalid { problems: Vec<String> },
-
     #[error(transparent)]
     #[diagnostic(transparent)]
     Board(#[from] BoardError),
-
-    /// Which of several declared boards failed.
-    #[error("cannot resolve board `{board}`")]
-    #[diagnostic(code(zem::board::resolve))]
-    BoardResolve {
-        board: String,
-        #[source]
-        #[diagnostic_source]
-        source: BoardError,
-    },
 
     #[error("{feature} is not supported on {os} yet")]
     #[diagnostic(
@@ -68,17 +46,10 @@ pub enum ZemError {
     #[diagnostic(
         code(zem::project::is_home),
         help(
-            "the project's .zem/ would collide with the global ~/.zem; create a subdirectory for the project"
+            "a .zephyr-version here would pin every folder under it; create a subdirectory for the project"
         )
     )]
     ProjectIsHome(PathBuf),
-
-    #[error("ZEM_HOME ({}) collides with the project state directory", zem_home.display())]
-    #[diagnostic(
-        code(zem::project::zem_home_collision),
-        help("point ZEM_HOME somewhere else, e.g. ZEM_HOME=./.zem-home")
-    )]
-    ZemHomeCollision { zem_home: PathBuf },
 
     #[error("could not determine the home directory")]
     #[diagnostic(code(zem::no_home), help("set ZEM_HOME explicitly"))]
@@ -95,7 +66,9 @@ pub enum ZemError {
     #[error("state file {} is corrupt: {message}", path.display())]
     #[diagnostic(
         code(zem::state::corrupt),
-        help("delete the file and run `zem sync` again")
+        help(
+            "delete the file and run the command again; for a version's state.json, `zem uninstall --force` and `zem install` the version"
+        )
     )]
     CorruptState { path: PathBuf, message: String },
 
@@ -107,13 +80,6 @@ pub enum ZemError {
         )
     )]
     InvalidArchive { path: PathBuf, message: String },
-
-    #[error("{} is corrupt: {message}", path.display())]
-    #[diagnostic(
-        code(zem::store::corrupt_registry),
-        help("{}", crate::store::registry::REGISTRY_HELP)
-    )]
-    CorruptRegistry { path: PathBuf, message: String },
 
     #[error("failed to start `{command}`")]
     #[diagnostic(code(zem::process::spawn))]
@@ -152,15 +118,6 @@ pub enum ZemError {
         asset: String,
     },
 
-    #[error("west.yml not found next to {}", .0.display())]
-    #[diagnostic(
-        code(zem::manifest::not_found),
-        help(
-            "zem uses the project's own west.yml for its sources: write one at the project root (the README shows a minimal one); in a new project, `zem init` writes it"
-        )
-    )]
-    ManifestNotFound(PathBuf),
-
     #[error("{}: {message}", path.display())]
     #[diagnostic(code(zem::manifest::invalid), help("{help}"))]
     ManifestInvalid {
@@ -168,10 +125,6 @@ pub enum ZemError {
         message: String,
         help: String,
     },
-
-    #[error("the environment is not ready: {reason}")]
-    #[diagnostic(code(zem::not_synced), help("run `zem sync`"))]
-    NotSynced { reason: String },
 
     #[error("download of {url} failed: {message}")]
     #[diagnostic(
@@ -209,51 +162,6 @@ pub enum ZemError {
     #[error("already inside a zem shell for {}", .0.display())]
     #[diagnostic(code(zem::shell::nested), help("run `exit` to leave it first"))]
     NestedShell(PathBuf),
-
-    #[error("zem.lock not found")]
-    #[diagnostic(
-        code(zem::lock::missing),
-        help("run `zem sync` without --locked to create it, then commit zem.lock")
-    )]
-    LockMissing,
-
-    #[error("zem.lock is out of date: {reason}")]
-    #[diagnostic(
-        code(zem::lock::stale),
-        help("run `zem sync` without --locked to update it, then commit zem.lock")
-    )]
-    LockStale { reason: String },
-
-    #[error("{what} does not match zem.lock (locked {expected}, got {actual})")]
-    #[diagnostic(
-        code(zem::lock::mismatch),
-        help("run `zem sync` without --locked to accept the new state and update zem.lock")
-    )]
-    LockMismatch {
-        what: String,
-        expected: String,
-        actual: String,
-    },
-
-    #[error("{} is invalid: {message}", path.display())]
-    #[diagnostic(
-        code(zem::lock::invalid),
-        help("restore it from version control, or delete it and run `zem sync`")
-    )]
-    LockInvalid { path: PathBuf, message: String },
-
-    #[error("could not resolve revision `{revision}` of {project} at {url}")]
-    #[diagnostic(
-        code(zem::manifest::resolve),
-        help(
-            "check that the branch or tag exists, that the network is reachable and that git can authenticate to the URL"
-        )
-    )]
-    ResolveRevision {
-        project: String,
-        url: String,
-        revision: String,
-    },
 
     #[error("`west {0}` is managed by zem")]
     #[diagnostic(
@@ -360,20 +268,6 @@ pub enum ZemError {
     #[error("interactive prompt failed")]
     #[diagnostic(code(zem::prompt))]
     Prompt(#[source] dialoguer::Error),
-}
-
-#[derive(Debug, Error, Diagnostic)]
-#[error("failed to parse {}: {message}", path.display())]
-#[diagnostic(code(zem::config::parse))]
-pub struct ConfigParseError {
-    pub path: PathBuf,
-    pub message: String,
-    #[help]
-    pub help: Option<String>,
-    #[source_code]
-    pub src: NamedSource<String>,
-    #[label("{message}")]
-    pub span: Option<SourceSpan>,
 }
 
 impl ZemError {

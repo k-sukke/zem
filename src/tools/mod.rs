@@ -54,16 +54,6 @@ pub const GIT: ToolSpec = ToolSpec {
     candidates: &["git"],
     version_args: &["--version"],
 };
-pub const CMAKE: ToolSpec = ToolSpec {
-    name: "cmake",
-    candidates: &["cmake"],
-    version_args: &["--version"],
-};
-pub const NINJA: ToolSpec = ToolSpec {
-    name: "ninja",
-    candidates: &["ninja"],
-    version_args: &["--version"],
-};
 pub const DTC: ToolSpec = ToolSpec {
     name: "dtc",
     candidates: &["dtc"],
@@ -74,8 +64,6 @@ pub const WEST: ToolSpec = ToolSpec {
     candidates: &["west"],
     version_args: &["--version"],
 };
-
-pub const MIN_CMAKE: Version = Version::new(3, 20, 5);
 
 #[derive(Debug, Clone)]
 pub struct Probe {

@@ -17,7 +17,8 @@ pub struct CacheArgs {
 pub enum CacheCommand {
     /// Show what ZEM_HOME contains, how large it is and which projects use it
     List,
-    /// Delete workspaces, venvs and toolchains no registered project uses anymore
+    /// Delete Zephyr versions, SDKs and toolchains no project uses anymore, the data of
+    /// projects that no longer exist, and what zem 0.5 left behind
     Gc {
         /// Only show what would be deleted
         #[arg(long)]
@@ -58,12 +59,7 @@ fn users(store: &Store) -> String {
     if !store.in_use() {
         return style("unused").yellow().to_string();
     }
-    let mut shown: Vec<String> = store
-        .users
-        .iter()
-        .take(SHOWN_USERS)
-        .map(|p| p.display().to_string())
-        .collect();
+    let mut shown: Vec<String> = store.users.iter().take(SHOWN_USERS).cloned().collect();
     if store.users.len() > SHOWN_USERS {
         shown.push(format!("+{} more", store.users.len() - SHOWN_USERS));
     }
@@ -88,6 +84,9 @@ fn list(home: &ZemHome) -> Result<ExitCode> {
     );
     for store in &usage.stores {
         row(store.kind.label(), &store.name, store.size, &users(store));
+        if let Some(detail) = &store.detail {
+            println!("  {:<10} {}", "", style(detail).dim());
+        }
     }
     for (name, size) in &usage.shared {
         row(
@@ -106,7 +105,7 @@ fn list(home: &ZemHome) -> Result<ExitCode> {
         .sum();
     println!();
     println!(
-        "{} project(s) registered{}",
+        "{} project(s) known{}",
         usage.projects.len(),
         if usage.stale.is_empty() {
             String::new()
@@ -152,6 +151,13 @@ fn collect(home: &ZemHome, dry_run: bool) -> Result<ExitCode> {
             style("skipped").yellow(),
             store.kind.label(),
             store.name
+        );
+    }
+    if report.removed.iter().any(|s| s.kind == gc::Kind::Version) {
+        println!(
+            "  {} versions used only through {} elsewhere are not known to zem; `zem use --global` keeps one",
+            style("note:").bold(),
+            crate::version::VERSION_ENV
         );
     }
     if report.removed.is_empty() && report.pruned.is_empty() {

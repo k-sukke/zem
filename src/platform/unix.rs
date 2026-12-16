@@ -13,29 +13,6 @@ pub const SCRIPT_PATHEXT: &[&str] = &[];
 pub const DEFAULT_PATHEXT: &str = "";
 pub const VENV_BIN_DIR: &str = "bin";
 
-pub const STRICT_ENV_ALLOWLIST: &[&str] = &[
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "LANG",
-    "LC_*",
-    "TERM",
-    "COLORTERM",
-    "TMPDIR",
-    "SHELL",
-    "SSH_AUTH_SOCK",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-    "ALL_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "no_proxy",
-    "all_proxy",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-];
-
 const SERIAL_GROUPS: &[&str] = &["dialout", "uucp"];
 
 pub fn env_key_eq(a: &OsStr, b: &OsStr) -> bool {

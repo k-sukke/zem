@@ -1,51 +1,52 @@
-//! Usage accounting and garbage collection for the shared stores under ZEM_HOME.
+//! Usage accounting and garbage collection under ZEM_HOME (design §9.2).
 //!
-//! A store is in use when a registered project that still exists references it in its
-//! `.zem/state.json` (or, if that is unreadable, in its registry entry).
+//! - A Zephyr version is in use while the global default names it, or a project zem knows
+//!   (`project-uses.json`) still exists and its `.zephyr-version` names it.
+//! - An SDK (and each of its toolchains) is in use while a version that stays uses it.
+//! - A project's data (`projects/<name>-<hash>/`) goes once its root no longer exists.
+//! - What zem 0.5 kept (shared workspaces, venvs, checkouts, ...), interrupted installs,
+//!   staging directories and the trash always go.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use super::registry::{self, Registry};
 use super::sdk;
+use super::uses;
 use super::{STAGING_LOCK_FILE, STAGING_PREFIX};
-use crate::config::CONFIG_FILE_NAME;
 use crate::error::{Result, ZemError};
 use crate::fsutil;
 use crate::home::{SDK_DIR_PREFIX, ZemHome};
-use crate::project::{PROJECT_STATE_DIR, ProjectState, STATE_FILE};
+use crate::project::data;
 use crate::store::FileLock;
+use crate::version::env::{self as version_env, VersionDir, VersionState};
+use crate::version::{self, VERSION_ENV, ZephyrVersion};
 
 /// Staging prefix used by older zem versions during SDK extraction.
 const LEGACY_EXTRACT_PREFIX: &str = ".zem-extract-";
-/// Staging directories younger than this may belong to a sync that is still running.
+/// Staging directories younger than this may belong to an install that is still running.
 const LEFTOVER_AGE: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
-    Workspace,
-    Venv,
+    Version,
     Sdk,
     Toolchain,
-    /// A project checkout shared by workspaces; in use while a workspace in use links to it.
-    Checkout,
-    /// Zephyr board metadata `zem init` fetched. No project uses it after init, so gc removes
-    /// it; the next init fetches it again.
-    Index,
+    Project,
+    /// What zem 0.5 kept and nothing reads anymore.
+    Legacy,
     Leftover,
 }
 
 impl Kind {
     pub fn label(self) -> &'static str {
         match self {
-            Kind::Workspace => "workspace",
-            Kind::Venv => "venv",
+            Kind::Version => "version",
             Kind::Sdk => "sdk",
             Kind::Toolchain => "toolchain",
-            Kind::Index => "index",
-            Kind::Checkout => "checkout",
+            Kind::Project => "project",
+            Kind::Legacy => "zem 0.5",
             Kind::Leftover => "leftover",
         }
     }
@@ -58,8 +59,11 @@ pub struct Store {
     pub path: PathBuf,
     /// For an SDK, the size without its toolchains (they are listed separately).
     pub size: u64,
-    pub users: Vec<PathBuf>,
-    /// Store lock guarding writes to this store, if any.
+    /// Who keeps it: project roots, the global default file, ...
+    pub users: Vec<String>,
+    /// For a version: its HALs and toolchains.
+    pub detail: Option<String>,
+    /// Lock guarding writes to this store, if any.
     lock: Option<String>,
 }
 
@@ -72,10 +76,11 @@ impl Store {
 #[derive(Debug, Default)]
 pub struct Usage {
     pub stores: Vec<Store>,
-    /// Shared directories gc never touches (uv and west venvs, uv-managed Python, caches).
+    /// Shared directories gc never touches (uv, uv-managed Python, caches).
     pub shared: Vec<(String, u64)>,
-    pub projects: Vec<PathBuf>,
-    /// Registry entries whose project no longer exists.
+    /// Project roots zem knows that still exist.
+    pub projects: Vec<String>,
+    /// Recorded project roots that no longer exist.
     pub stale: Vec<String>,
 }
 
@@ -84,102 +89,6 @@ impl Usage {
         self.stores.iter().map(|s| s.size).sum::<u64>()
             + self.shared.iter().map(|(_, size)| size).sum::<u64>()
     }
-}
-
-#[derive(Debug, Default)]
-struct References {
-    workspaces: BTreeMap<String, Vec<PathBuf>>,
-    venvs: BTreeMap<String, Vec<PathBuf>>,
-    sdks: BTreeMap<String, Vec<PathBuf>>,
-    toolchains: BTreeMap<(String, String), Vec<PathBuf>>,
-    /// SDK versions referenced without knowing which toolchains (no readable state.json).
-    whole_sdks: BTreeSet<String>,
-}
-
-fn users(map: &BTreeMap<String, Vec<PathBuf>>, key: &str) -> Vec<PathBuf> {
-    map.get(key).cloned().unwrap_or_default()
-}
-
-fn references(home: &ZemHome, registry: &Registry) -> (References, Vec<PathBuf>, Vec<String>) {
-    let mut refs = References::default();
-    let mut live = Vec::new();
-    let mut stale = Vec::new();
-    for (key, entry) in &registry.projects {
-        let root = PathBuf::from(key);
-        if !root.join(CONFIG_FILE_NAME).is_file() {
-            stale.push(key.clone());
-            continue;
-        }
-        let state =
-            fsutil::read_json::<ProjectState>(&root.join(PROJECT_STATE_DIR).join(STATE_FILE))
-                .ok()
-                .flatten()
-                .filter(|s| s.zem_home == home.root());
-        let add = |map: &mut BTreeMap<String, Vec<PathBuf>>, k: &str| {
-            map.entry(k.to_string()).or_default().push(root.clone());
-        };
-        match state {
-            Some(state) => {
-                add(&mut refs.workspaces, &state.workspace.key);
-                if let Some(base) = &state.base_workspace {
-                    add(&mut refs.workspaces, &base.key);
-                }
-                add(&mut refs.venvs, &state.venv.key);
-                add(&mut refs.sdks, &state.sdk.key);
-                for tc in state.targets.iter().flat_map(|t| &t.toolchains) {
-                    refs.toolchains
-                        .entry((state.sdk.key.clone(), tc.clone()))
-                        .or_default()
-                        .push(root.clone());
-                }
-            }
-            None => {
-                add(&mut refs.workspaces, &entry.workspace);
-                if let Some(base) = &entry.base_workspace {
-                    add(&mut refs.workspaces, base);
-                }
-                add(&mut refs.venvs, &entry.venv);
-                add(&mut refs.sdks, &entry.sdk);
-                refs.whole_sdks.insert(entry.sdk.clone());
-            }
-        }
-        live.push(root);
-    }
-    // Installed Zephyr versions keep their SDK and toolchains.
-    for (vdir, state) in crate::version::env::installed_states(home) {
-        refs.sdks
-            .entry(state.sdk_version.clone())
-            .or_default()
-            .push(vdir.dir.clone());
-        for tc in &state.toolchains {
-            refs.toolchains
-                .entry((state.sdk_version.clone(), tc.clone()))
-                .or_default()
-                .push(vdir.dir.clone());
-        }
-    }
-    (refs, live, stale)
-}
-
-/// Locks every version directory that has one free; `false` when one is busy or its state
-/// cannot be read (its SDK and toolchains are then unknown).
-fn lock_versions(home: &ZemHome) -> Result<(Vec<FileLock>, bool)> {
-    let mut guards = Vec::new();
-    let mut settled = true;
-    for (name, _) in subdirs(&home.versions_dir()) {
-        let Some(version) = crate::version::ZephyrVersion::parse(&name) else {
-            continue;
-        };
-        match super::try_lock(home, &crate::version::env::lock_name(&version))? {
-            Some(guard) => guards.push(guard),
-            None => settled = false,
-        }
-        let vdir = crate::version::env::VersionDir::new(home, &version);
-        if vdir.read_state().is_err() {
-            settled = false;
-        }
-    }
-    Ok((guards, settled))
 }
 
 fn subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
@@ -202,63 +111,156 @@ fn is_old(path: &Path) -> bool {
         .is_some_and(|age| age >= LEFTOVER_AGE)
 }
 
+fn leftover(kind: Kind, name: String, path: PathBuf, lock: Option<String>) -> Store {
+    let size = if path.is_dir() {
+        fsutil::dir_size(&path)
+    } else {
+        fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+    };
+    Store {
+        kind,
+        size,
+        name,
+        path,
+        users: Vec::new(),
+        detail: None,
+        lock,
+    }
+}
+
 /// Staging directories of `dir` that an interrupted run left behind. Only the old ones are
 /// reported; collect still skips any whose lock another process holds.
 fn staging_leftovers(dir: &Path, label: &str) -> Vec<Store> {
     subdirs(dir)
         .into_iter()
         .filter(|(name, path)| name.starts_with(STAGING_PREFIX) && is_old(path))
-        .map(|(name, path)| leftover(format!("{label}/{name}"), path, None))
+        .map(|(name, path)| leftover(Kind::Leftover, format!("{label}/{name}"), path, None))
         .collect()
 }
 
-fn leftover(name: String, path: PathBuf, lock: Option<String>) -> Store {
-    Store {
-        kind: Kind::Leftover,
-        size: fsutil::dir_size(&path),
-        name,
-        path,
-        users: Vec::new(),
-        lock,
-    }
+/// Where each installed version is used.
+struct Versions {
+    /// Complete installs, with who uses them.
+    complete: Vec<(VersionDir, VersionState, Vec<String>)>,
+    /// Installs whose state another zem release wrote: kept, their SDK unknown.
+    unreadable: Vec<VersionDir>,
+    /// Interrupted installs.
+    incomplete: Vec<VersionDir>,
 }
 
-fn scan(home: &ZemHome, refs: &References) -> Vec<Store> {
-    let mut stores = Vec::new();
-    let checkouts: Vec<(String, String, PathBuf)> = subdirs(&home.checkouts_dir())
-        .into_iter()
-        .flat_map(|(repo, repo_path)| {
-            subdirs(&repo_path)
-                .into_iter()
-                .filter(|(commit, _)| !commit.starts_with(STAGING_PREFIX))
-                .map(move |(commit, path)| (repo.clone(), commit, path))
-        })
-        .collect();
-    for (kind, dir, map, prefix) in [
-        (
-            Kind::Workspace,
-            home.workspaces_dir(),
-            &refs.workspaces,
-            "workspace",
-        ),
-        (Kind::Venv, home.venvs_dir(), &refs.venvs, "venv"),
-    ] {
-        for (name, path) in subdirs(&dir) {
-            // A workspace's copies of shared checkouts are counted as the checkouts' (they
-            // share the checkouts' disk, as hard links or clones).
-            let copies: Vec<PathBuf> = super::checkout::linked(&path)
-                .into_keys()
-                .map(|rel| path.join(rel))
-                .collect();
-            stores.push(Store {
-                kind,
-                size: fsutil::dir_size_skipping(&path, &copies),
-                users: users(map, &name),
-                lock: Some(format!("{prefix}-{name}")),
-                name,
-                path,
-            });
+/// The project roots that use each version, from the record checked against each
+/// `.zephyr-version`, plus the global default and `ZEM_ZEPHYR_VERSION` of this shell.
+fn version_users(home: &ZemHome, recorded: &uses::ProjectUses) -> BTreeMap<String, Vec<String>> {
+    let mut users: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let global = home.global_version_path();
+    if let Ok(Some(v)) = version::read_file(&global) {
+        users
+            .entry(v.to_string())
+            .or_default()
+            .push(format!("global default ({})", global.display()));
+    }
+    if let Some(value) = version::env_value()
+        && let Some(v) = ZephyrVersion::parse(&value)
+    {
+        users
+            .entry(v.to_string())
+            .or_default()
+            .push(format!("{VERSION_ENV} in this shell"));
+    }
+    for root in recorded.projects.keys() {
+        let file = Path::new(root).join(version::VERSION_FILE);
+        if let Ok(Some(v)) = version::read_file(&file) {
+            users.entry(v.to_string()).or_default().push(root.clone());
         }
+    }
+    users
+}
+
+fn versions(home: &ZemHome, recorded: &uses::ProjectUses) -> Versions {
+    let users = version_users(home, recorded);
+    let mut out = Versions {
+        complete: Vec::new(),
+        unreadable: Vec::new(),
+        incomplete: Vec::new(),
+    };
+    for (name, _) in subdirs(&home.versions_dir()) {
+        let Some(v) = ZephyrVersion::parse(&name) else {
+            continue;
+        };
+        let vdir = VersionDir::new(home, &v);
+        match vdir.read_state() {
+            Ok(Some(state)) => {
+                let users = users.get(&name).cloned().unwrap_or_default();
+                out.complete.push((vdir, state, users));
+            }
+            Ok(None) => out.incomplete.push(vdir),
+            Err(ZemError::CorruptState { message, .. }) if message.contains("schema") => {
+                out.unreadable.push(vdir)
+            }
+            Err(_) => out.incomplete.push(vdir),
+        }
+    }
+    out
+}
+
+fn scan(home: &ZemHome, recorded: &uses::ProjectUses) -> Vec<Store> {
+    let mut stores = Vec::new();
+    let versions = versions(home, recorded);
+
+    // SDKs and toolchains of the versions that stay.
+    let mut sdk_users: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut toolchain_users: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for (vdir, state, users) in &versions.complete {
+        let name = vdir.version.to_string();
+        if !users.is_empty() {
+            sdk_users
+                .entry(state.sdk_version.clone())
+                .or_default()
+                .push(name.clone());
+            for tc in &state.toolchains {
+                toolchain_users
+                    .entry((state.sdk_version.clone(), tc.clone()))
+                    .or_default()
+                    .push(name.clone());
+            }
+        }
+        let mut detail = Vec::new();
+        if !state.hals.is_empty() {
+            detail.push(format!("HAL {}", state.hals.join(", ")));
+        }
+        if !state.toolchains.is_empty() {
+            detail.push(state.toolchains.join(", "));
+        }
+        stores.push(Store {
+            kind: Kind::Version,
+            name,
+            size: fsutil::dir_size(&vdir.dir),
+            users: users.clone(),
+            detail: (!detail.is_empty()).then(|| detail.join("; ")),
+            lock: Some(version_env::lock_name(&vdir.version)),
+            path: vdir.dir.clone(),
+        });
+    }
+    let whole_sdks = !versions.unreadable.is_empty();
+    for vdir in versions.unreadable {
+        stores.push(Store {
+            kind: Kind::Version,
+            name: vdir.version.to_string(),
+            size: fsutil::dir_size(&vdir.dir),
+            users: vec!["installed by another zem release".to_string()],
+            detail: None,
+            lock: Some(version_env::lock_name(&vdir.version)),
+            path: vdir.dir,
+        });
+    }
+    for vdir in versions.incomplete {
+        let lock = Some(version_env::lock_name(&vdir.version));
+        stores.push(leftover(
+            Kind::Leftover,
+            format!("versions/{} (interrupted install)", vdir.version),
+            vdir.dir,
+            lock,
+        ));
     }
 
     stores.extend(staging_leftovers(&home.sdk_dir(), "sdk"));
@@ -269,7 +271,7 @@ fn scan(home: &ZemHome, refs: &References) -> Vec<Store> {
         }
         if name.starts_with(LEGACY_EXTRACT_PREFIX) {
             if is_old(&path) {
-                stores.push(leftover(format!("sdk/{name}"), path, None));
+                stores.push(leftover(Kind::Leftover, format!("sdk/{name}"), path, None));
             }
             continue;
         }
@@ -277,18 +279,25 @@ fn scan(home: &ZemHome, refs: &References) -> Vec<Store> {
             continue;
         };
         let lock = Some(format!("sdk-{version}"));
+        // With a version whose state cannot be read, any SDK may be its.
+        let kept_anyway = || {
+            if whole_sdks {
+                vec!["a version installed by another zem release".to_string()]
+            } else {
+                Vec::new()
+            }
+        };
         let mut toolchain_size = 0;
         let toolchains = sdk::toolchain_home(&path).unwrap_or_else(|| path.clone());
         for (tc, tc_path) in subdirs(&toolchains) {
-            if tc.starts_with(STAGING_PREFIX) {
+            if tc.starts_with(STAGING_PREFIX) || tc.starts_with(LEGACY_EXTRACT_PREFIX) {
                 if is_old(&tc_path) {
-                    stores.push(leftover(format!("{name}/{tc}"), tc_path, None));
-                }
-                continue;
-            }
-            if tc.starts_with(LEGACY_EXTRACT_PREFIX) {
-                if is_old(&tc_path) {
-                    stores.push(leftover(format!("{name}/{tc}"), tc_path, lock.clone()));
+                    stores.push(leftover(
+                        Kind::Leftover,
+                        format!("{name}/{tc}"),
+                        tc_path,
+                        lock.clone(),
+                    ));
                 }
                 continue;
             }
@@ -297,101 +306,83 @@ fn scan(home: &ZemHome, refs: &References) -> Vec<Store> {
             }
             let size = fsutil::dir_size(&tc_path);
             toolchain_size += size;
-            let users = if refs.whole_sdks.contains(version) {
-                users(&refs.sdks, version)
-            } else {
-                refs.toolchains
-                    .get(&(version.to_string(), tc.clone()))
-                    .cloned()
-                    .unwrap_or_default()
-            };
+            let mut users = toolchain_users
+                .get(&(version.to_string(), tc.clone()))
+                .cloned()
+                .unwrap_or_default();
+            users.extend(kept_anyway());
             stores.push(Store {
                 kind: Kind::Toolchain,
                 name: format!("{version}/{tc}"),
                 path: tc_path,
                 size,
                 users,
+                detail: None,
                 lock: lock.clone(),
             });
         }
+        let mut users = sdk_users.get(version).cloned().unwrap_or_default();
+        users.extend(kept_anyway());
         stores.push(Store {
             kind: Kind::Sdk,
             name: version.to_string(),
             size: fsutil::dir_size(&path).saturating_sub(toolchain_size),
-            users: users(&refs.sdks, version),
+            users,
+            detail: None,
             path,
             lock,
         });
     }
 
-    // A checkout is used by the projects of the workspaces that link to it.
-    let mut checkout_users: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
-    for ws in stores.iter().filter(|s| s.kind == Kind::Workspace) {
-        for key in super::checkout::linked(&ws.path).into_values() {
-            let users = checkout_users.entry(key).or_default();
-            for user in &ws.users {
-                if !users.contains(user) {
-                    users.push(user.clone());
-                }
-            }
-        }
-    }
-    // Interrupted shares leave staging directories next to the commits of a repository.
-    for (repo, repo_path) in subdirs(&home.checkouts_dir()) {
-        stores.extend(staging_leftovers(&repo_path, &format!("checkouts/{repo}")));
-    }
-    for (repo, commit, path) in checkouts {
-        let key = Path::new(&repo).join(&commit);
-        // `zephyr-1a2b3c4d` → `zephyr`: the hash only tells forks apart.
-        let shown = repo.rsplit_once('-').map_or(repo.as_str(), |(n, _)| n);
+    for (name, path) in subdirs(&home.projects_dir()) {
+        let root = data::root_of(&path);
+        let users = match &root {
+            Some(root) if root.is_dir() => vec![root.display().to_string()],
+            _ => Vec::new(),
+        };
         stores.push(Store {
-            kind: Kind::Checkout,
-            name: format!("{shown}@{}", commit.chars().take(12).collect::<String>()),
+            kind: Kind::Project,
             size: fsutil::dir_size(&path),
-            users: checkout_users.get(&key).cloned().unwrap_or_default(),
-            lock: Some(super::checkout::lock_name(&key)),
+            name: root.map_or(name, |r| r.display().to_string()),
             path,
+            users,
+            detail: None,
+            lock: None,
         });
     }
 
-    stores.extend(staging_leftovers(&home.zephyr_index_dir(), "zephyr-index"));
-    for (name, path) in subdirs(&home.zephyr_index_dir()) {
-        if name.starts_with(STAGING_PREFIX) {
-            continue;
+    for path in home.legacy_paths() {
+        if path.exists() {
+            let name = path
+                .strip_prefix(home.root())
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            stores.push(leftover(Kind::Legacy, name, path, None));
         }
-        // Named after the revision it holds; the directory name is only a hash.
-        let shown = fs::read_to_string(path.join(super::zephyr_index::COMPLETE))
-            .ok()
-            .and_then(|t| t.split_whitespace().nth(1).map(|r| format!("zephyr {r}")))
-            .unwrap_or_else(|| name.clone());
-        stores.push(Store {
-            kind: Kind::Index,
-            size: fsutil::dir_size(&path),
-            users: Vec::new(),
-            lock: Some(format!("zephyr-index-{name}")),
-            name: shown,
-            path,
-        });
     }
-
     for (name, path) in subdirs(&home.trash_dir()) {
-        stores.push(leftover(format!("trash/{name}"), path, None));
+        stores.push(leftover(
+            Kind::Leftover,
+            format!("trash/{name}"),
+            path,
+            None,
+        ));
     }
     stores.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
     stores
 }
 
 fn shared(home: &ZemHome) -> Vec<(String, u64)> {
+    let legacy = home.legacy_paths();
     let mut dirs = vec![
         ("python".to_string(), home.python_dir()),
         ("tools/uv".to_string(), home.tools_dir().join("uv")),
-        ("tools/west".to_string(), home.tools_dir().join("west")),
     ];
-    let index = home.zephyr_index_dir();
     dirs.extend(
         subdirs(&home.cache_dir())
             .into_iter()
-            .filter(|(_, path)| *path != index)
+            .filter(|(_, path)| !legacy.contains(path))
             .map(|(name, path)| (format!("cache/{name}"), path)),
     );
     dirs.into_iter()
@@ -400,11 +391,19 @@ fn shared(home: &ZemHome) -> Vec<(String, u64)> {
         .collect()
 }
 
+fn split_projects(recorded: &uses::ProjectUses) -> (Vec<String>, Vec<String>) {
+    recorded
+        .projects
+        .keys()
+        .cloned()
+        .partition(|root| Path::new(root).is_dir())
+}
+
 pub fn usage(home: &ZemHome) -> Result<Usage> {
-    let registry = registry::load(home)?;
-    let (refs, projects, stale) = references(home, &registry);
+    let recorded = uses::load(home);
+    let (projects, stale) = split_projects(&recorded);
     Ok(Usage {
-        stores: scan(home, &refs),
+        stores: scan(home, &recorded),
         shared: shared(home),
         projects,
         stale,
@@ -413,13 +412,14 @@ pub fn usage(home: &ZemHome) -> Result<Usage> {
 
 #[derive(Debug, Default)]
 pub struct GcReport {
+    /// Recorded project roots that no longer exist (forgotten).
+    pub pruned: Vec<String>,
     pub removed: Vec<Store>,
     /// Unused stores another zem process is currently writing to.
     pub busy: Vec<Store>,
-    /// Stores that could not be removed (on Windows, a file open through another workspace's
-    /// hard link), with why. Left for the next gc.
+    /// Stores that could not be removed (on Windows, a file another program holds open),
+    /// with why. Left for the next gc.
     pub failed: Vec<(Store, String)>,
-    pub pruned: Vec<String>,
 }
 
 impl GcReport {
@@ -428,49 +428,65 @@ impl GcReport {
     }
 }
 
-/// Remove every store no live project references. With `dry_run`, only report.
-pub fn collect(home: &ZemHome, dry_run: bool) -> Result<GcReport> {
-    // Held throughout, so no sync can register a new reference while we decide.
-    let _registry_lock = super::lock(home, "registry")?;
-    // Installs and `zem board add` hold their version's lock from fetching an SDK or a
-    // toolchain until recording it, so holding every version lock keeps those references
-    // stable. If one is busy (or a state is unreadable), SDKs and toolchains stay this time.
-    let (_version_locks, versions_settled) = lock_versions(home)?;
-    let mut registry = registry::load(home)?;
-    let (refs, _, stale) = references(home, &registry);
-    if !dry_run && !stale.is_empty() {
-        for key in &stale {
-            registry.projects.remove(key);
+/// Locks every version directory that has one free; `false` when one is busy (an install or
+/// a `zem board add` may be between fetching an SDK or a toolchain and recording it).
+fn lock_versions(home: &ZemHome) -> Result<(Vec<(String, FileLock)>, bool)> {
+    let mut guards = Vec::new();
+    let mut settled = true;
+    for (name, _) in subdirs(&home.versions_dir()) {
+        let Some(version) = ZephyrVersion::parse(&name) else {
+            continue;
+        };
+        let name = version_env::lock_name(&version);
+        match super::try_lock(home, &name)? {
+            Some(guard) => guards.push((name, guard)),
+            None => settled = false,
         }
-        fsutil::write_json(&home.registry_path(), &registry)?;
+    }
+    Ok((guards, settled))
+}
+
+/// Remove everything nothing uses. With `dry_run`, only report.
+pub fn collect(home: &ZemHome, dry_run: bool) -> Result<GcReport> {
+    // Held throughout, so no install or board add records an SDK or a toolchain while we
+    // decide; a busy version keeps itself, and every SDK and toolchain, this time.
+    let (version_locks, settled) = lock_versions(home)?;
+    let recorded = uses::load(home);
+    let (_, stale) = split_projects(&recorded);
+    let mut report = GcReport::default();
+    if !stale.is_empty() {
+        if !dry_run {
+            uses::forget(home, &stale)?;
+        }
+        report.pruned = stale;
     }
 
-    let mut report = GcReport {
-        pruned: stale,
-        ..GcReport::default()
-    };
-    let stores = scan(home, &refs);
-    let removed_sdks: BTreeSet<PathBuf> = stores
-        .iter()
-        .filter(|s| s.kind == Kind::Sdk && !s.in_use())
-        .map(|s| s.path.clone())
-        .collect();
-    for mut store in stores.into_iter().filter(|s| !s.in_use()) {
-        let inside_removed_sdk = store.kind != Kind::Sdk
-            && store
-                .path
-                .parent()
-                .is_some_and(|p| removed_sdks.contains(p));
-        if !versions_settled && matches!(store.kind, Kind::Sdk | Kind::Toolchain) {
+    let held: Vec<&str> = version_locks.iter().map(|(n, _)| n.as_str()).collect();
+    for store in scan(home, &recorded).into_iter().filter(|s| !s.in_use()) {
+        if !settled && matches!(store.kind, Kind::Sdk | Kind::Toolchain) {
             report.busy.push(store);
             continue;
         }
-        if store.kind == Kind::Sdk {
-            store.size = fsutil::dir_size(&store.path);
-        } else if inside_removed_sdk {
+        // SDKs come first: their toolchains go with them.
+        if store.kind == Kind::Toolchain
+            && report
+                .removed
+                .iter()
+                .any(|s| s.kind == Kind::Sdk && store.path.starts_with(&s.path))
+        {
+            report.removed.push(store);
             continue;
         }
         let guard = match &store.lock {
+            // The version locks are already ours, or busy.
+            Some(name) if name.starts_with("version-") => {
+                if held.contains(&name.as_str()) {
+                    None
+                } else {
+                    report.busy.push(store);
+                    continue;
+                }
+            }
             Some(name) => match super::try_lock(home, name)? {
                 Some(guard) => Some(guard),
                 None => {
@@ -490,20 +506,28 @@ pub fn collect(home: &ZemHome, dry_run: bool) -> Result<GcReport> {
             None => None,
         };
         if !dry_run {
-            if let Err(e) = discard(home, &store.path) {
+            let removed = if store.kind == Kind::Version {
+                VersionDir::new(
+                    home,
+                    &ZephyrVersion::parse(&store.name).unwrap_or_else(|| {
+                        unreachable!("version stores are named by their version")
+                    }),
+                )
+                .discard(home)
+            } else if store.path.is_file() {
+                fs::remove_file(&store.path).map_err(ZemError::io(&store.path))
+            } else {
+                discard(home, &store.path)
+            };
+            if let Err(e) = removed {
                 report.failed.push((store, e.to_string()));
                 continue;
-            }
-            // The last commit of a repository takes the repository's directory with it.
-            if store.kind == Kind::Checkout
-                && let Some(repo) = store.path.parent()
-            {
-                let _ = fs::remove_dir(repo);
             }
         }
         drop(guard);
         report.removed.push(store);
     }
+    drop(version_locks);
     Ok(report)
 }
 
@@ -532,7 +556,7 @@ pub fn discard(home: &ZemHome, path: &Path) -> Result<()> {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let target = trash.join(format!("{name}-{stamp}"));
-    match fs::rename(path, &target) {
+    match fsutil::rename_retrying(path, &target) {
         Ok(()) => fsutil::remove_dir_all_if_exists(&target),
         Err(_) => {
             let _ = fs::remove_file(super::marker_path(path));
@@ -544,324 +568,196 @@ pub fn discard(home: &ZemHome, path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::Arch;
-    use crate::project::{STATE_SCHEMA, StoreRef, TargetState};
-    use crate::store::registry::ProjectEntry;
 
     struct Fixture {
         _tmp: tempfile::TempDir,
         home: ZemHome,
-        projects: PathBuf,
+        work: PathBuf,
     }
 
     fn fixture() -> Fixture {
         let tmp = tempfile::tempdir().unwrap();
         let home = ZemHome::new(tmp.path().join("home"));
-        for dir in [
-            "workspaces/ws-a",
-            "workspaces/ws-old",
-            "venvs/py-a",
-            "venvs/py-old",
-            "sdk/zephyr-sdk-0.17.2/cmake",
-            "sdk/zephyr-sdk-0.17.2/riscv64-zephyr-elf/bin",
-            "sdk/zephyr-sdk-0.17.2/xtensa-espressif_esp32_zephyr-elf/bin",
-            "sdk/zephyr-sdk-0.16.8/arm-zephyr-eabi/bin",
-            "cache/uv",
-        ] {
-            fs::create_dir_all(home.root().join(dir)).unwrap();
-        }
-        for (sdk, tc) in [
-            ("0.17.2", "riscv64-zephyr-elf"),
-            ("0.17.2", "xtensa-espressif_esp32_zephyr-elf"),
-            ("0.16.8", "arm-zephyr-eabi"),
-        ] {
-            let gcc = sdk::toolchain_gcc(&home.sdk_install_dir(sdk), tc);
-            fs::write(gcc, vec![0u8; 100]).unwrap();
-        }
-        fs::write(home.root().join("cache/uv/blob"), "x").unwrap();
-        let projects = tmp.path().join("projects");
+        let work = tmp.path().join("work");
+        fs::create_dir_all(&work).unwrap();
         Fixture {
             _tmp: tmp,
             home,
-            projects,
+            work,
         }
     }
 
-    fn project(f: &Fixture, name: &str, toolchain: &str) -> PathBuf {
-        let root = f.projects.join(name);
-        fs::create_dir_all(root.join(PROJECT_STATE_DIR)).unwrap();
-        fs::write(root.join(CONFIG_FILE_NAME), "").unwrap();
-        let store = |key: &str| StoreRef {
-            key: key.into(),
-            path: PathBuf::new(),
-        };
-        let state = ProjectState {
-            schema: STATE_SCHEMA,
-            zem_version: "0".into(),
-            config_hash: "h".into(),
-            zem_home: f.home.root().to_path_buf(),
-            targets: vec![TargetState {
-                board: "b".into(),
-                soc: "esp32c3".into(),
-                arch: Arch::Riscv,
-                toolchains: vec![toolchain.into()],
-                board_roots: Vec::new(),
-            }],
-            workspace: store("ws-a"),
-            base_workspace: None,
-            zephyr_base: PathBuf::new(),
-            modules: BTreeMap::new(),
-            venv: store("py-a"),
-            sdk: store("0.17.2"),
-            synced_at: 0,
-        };
-        fsutil::write_json(&root.join(PROJECT_STATE_DIR).join(STATE_FILE), &state).unwrap();
-        registry::record(
-            &f.home,
-            &root,
-            ProjectEntry {
-                workspace: "ws-a".into(),
-                base_workspace: None,
-                venv: "py-a".into(),
-                sdk: "0.17.2".into(),
-                last_sync: 0,
-            },
-        )
-        .unwrap();
-        root
-    }
-
-    fn names(stores: &[Store]) -> Vec<&str> {
-        stores.iter().map(|s| s.name.as_str()).collect()
-    }
-
-    #[test]
-    fn usage_attributes_stores_to_projects() {
-        let f = fixture();
-        let a = project(&f, "a", "riscv64-zephyr-elf");
-        let usage = usage(&f.home).unwrap();
-        let used: Vec<_> = usage.stores.iter().filter(|s| s.in_use()).collect();
-        assert_eq!(
-            used.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
-            ["ws-a", "py-a", "0.17.2", "0.17.2/riscv64-zephyr-elf"]
-        );
-        assert!(used.iter().all(|s| s.users == [a.clone()]));
-        assert_eq!(usage.shared, [("cache/uv".to_string(), 1)]);
-        assert_eq!(usage.total(), 301);
-    }
-
-    #[test]
-    fn gc_removes_only_unreferenced_stores() {
-        let f = fixture();
-        project(&f, "a", "riscv64-zephyr-elf");
-        let gone = project(&f, "gone", "riscv64-zephyr-elf");
-        fs::remove_dir_all(&gone).unwrap();
-
-        let dry = collect(&f.home, true).unwrap();
-        let expected = [
-            "ws-old",
-            "py-old",
-            "0.16.8",
-            "0.17.2/xtensa-espressif_esp32_zephyr-elf",
-        ];
-        assert_eq!(names(&dry.removed), expected);
-        assert_eq!(dry.removed[2].size, 100, "whole SDK size is reported");
-        assert!(f.home.root().join("workspaces/ws-old").is_dir());
-
-        let report = collect(&f.home, false).unwrap();
-        assert_eq!(names(&report.removed), expected);
-        assert_eq!(report.pruned, [gone.to_string_lossy()]);
-        assert!(!f.home.root().join("workspaces/ws-old").exists());
-        assert!(!f.home.sdk_install_dir("0.16.8").exists());
-        assert!(f.home.root().join("workspaces/ws-a").is_dir());
-        assert!(
-            sdk::toolchain_gcc(&f.home.sdk_install_dir("0.17.2"), "riscv64-zephyr-elf").is_file()
-        );
-        assert_eq!(subdirs(&f.home.trash_dir()), []);
-        assert_eq!(registry::load(&f.home).unwrap().projects.len(), 1);
-        assert!(collect(&f.home, false).unwrap().removed.is_empty());
-    }
-
-    #[test]
-    fn installed_versions_keep_their_sdk() {
-        use crate::version::ZephyrVersion;
-        use crate::version::env::{STATE_SCHEMA as VERSION_SCHEMA, VersionDir, VersionState};
-        let f = fixture();
-        let vdir = VersionDir::new(&f.home, &ZephyrVersion::parse("v4.2.0").unwrap());
-        fs::create_dir_all(&vdir.dir).unwrap();
-        vdir.write_state(&VersionState {
-            schema: VERSION_SCHEMA,
-            version: "v4.2.0".into(),
-            zephyr_commit: "c".into(),
-            sdk_version: "0.16.8".into(),
-            python: "3.12".into(),
-            hals: vec![],
-            toolchains: vec![],
-            blobs: vec![],
-            freeze: vec![],
-            complete: true,
-        })
-        .unwrap();
-        let removed = collect(&f.home, true).unwrap().removed;
-        assert!(
-            !names(&removed).contains(&"0.16.8"),
-            "{:?}",
-            names(&removed)
-        );
-    }
-
-    #[test]
-    fn checkouts_live_as_long_as_a_workspace_in_use_links_them() {
-        let f = fixture();
-        let a = project(&f, "a", "riscv64-zephyr-elf");
-        let checkouts = f.home.checkouts_dir();
-        let shared = Path::new("zephyr-1a2b3c4d").join("a".repeat(40));
-        let only_old = Path::new("lib-5e6f7a8b").join("b".repeat(40));
-        let orphan = Path::new("lib-5e6f7a8b").join("c".repeat(40));
-        for key in [&shared, &only_old, &orphan] {
-            fs::create_dir_all(checkouts.join(key)).unwrap();
-            fs::write(checkouts.join(key).join("f"), "x").unwrap();
+    impl Fixture {
+        fn version(&self, v: &str, sdk: &str, toolchains: &[&str]) {
+            let dir = self.home.version_dir(v);
+            fs::create_dir_all(dir.join("venv")).unwrap();
+            let state = serde_json::json!({
+                "schema": version_env::STATE_SCHEMA,
+                "version": v,
+                "zephyr_commit": "a".repeat(40),
+                "sdk_version": sdk,
+                "python": "3.12",
+                "hals": ["hal_espressif"],
+                "toolchains": toolchains,
+                "complete": true,
+            });
+            fs::write(dir.join("state.json"), state.to_string()).unwrap();
+            let sdk_dir = self.home.sdk_install_dir(sdk);
+            fs::create_dir_all(sdk_dir.join("cmake")).unwrap();
+            for tc in toolchains {
+                let gcc = sdk::toolchain_gcc(&sdk_dir, tc);
+                fs::create_dir_all(gcc.parent().unwrap()).unwrap();
+                fs::write(gcc, "").unwrap();
+            }
         }
-        let link = |ws: &str, keys: &[&PathBuf]| {
-            let copies: BTreeMap<PathBuf, &PathBuf> = keys
+
+        /// A project at `work/<name>` pinned to `v`, as `zem use` leaves it.
+        fn project(&self, name: &str, v: &str) -> PathBuf {
+            let root = self.work.join(name);
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join(version::VERSION_FILE), format!("{v}\n")).unwrap();
+            let data = data::ProjectData::new(&root, &self.home).unwrap();
+            data.prepare(Path::new("/bin/zem")).unwrap();
+            uses::record(&self.home, data.root(), v).unwrap();
+            data.root().to_path_buf()
+        }
+
+        fn names(&self, kind: Kind, removed: &GcReport) -> Vec<String> {
+            removed
+                .removed
                 .iter()
-                .enumerate()
-                .map(|(i, k)| (PathBuf::from(format!("p{i}")), *k))
-                .collect();
-            fsutil::write_json(
-                &f.home
-                    .workspaces_dir()
-                    .join(ws)
-                    .join(super::super::checkout::CHECKOUTS_FILE),
-                &copies,
-            )
-            .unwrap();
-        };
-        link("ws-a", &[&shared]);
-        link("ws-old", &[&shared, &only_old]);
-
-        let usage = usage(&f.home).unwrap();
-        let store = |name: &str| usage.stores.iter().find(|s| s.name == name).unwrap();
-        let zephyr = format!("zephyr@{}", "a".repeat(12));
-        assert_eq!(store(&zephyr).users, std::slice::from_ref(&a));
-        assert!(!store(&format!("lib@{}", "b".repeat(12))).in_use());
-
-        // ws-old goes, and with it what only ws-old linked; ws-a keeps the shared checkout.
-        collect(&f.home, false).unwrap();
-        assert!(checkouts.join(&shared).is_dir());
-        assert!(!checkouts.join(&only_old).exists());
-        assert!(!checkouts.join(&orphan).exists());
-    }
-
-    #[test]
-    fn copies_of_checkouts_count_as_the_checkouts() {
-        let f = fixture();
-        project(&f, "a", "riscv64-zephyr-elf");
-        let key = Path::new("zephyr-1a2b3c4d").join("a".repeat(40));
-        let checkout = f.home.checkouts_dir().join(&key);
-        fs::create_dir_all(&checkout).unwrap();
-        fs::write(checkout.join("big"), vec![0u8; 1000]).unwrap();
-        let ws = f.home.workspaces_dir().join("ws-a");
-        fs::create_dir_all(ws.join("zephyr")).unwrap();
-        fs::write(ws.join("zephyr").join("big"), vec![0u8; 1000]).unwrap();
-        fs::write(ws.join("own"), vec![0u8; 10]).unwrap();
-        fsutil::write_json(
-            &ws.join(super::super::checkout::CHECKOUTS_FILE),
-            &BTreeMap::from([(PathBuf::from("zephyr"), key)]),
-        )
-        .unwrap();
-        let usage = usage(&f.home).unwrap();
-        let size = |name: &str| usage.stores.iter().find(|s| s.name == name).unwrap().size;
-        let record = fs::metadata(ws.join(super::super::checkout::CHECKOUTS_FILE))
-            .unwrap()
-            .len();
-        // `own` and the record; the copy of zephyr is the checkout's.
-        assert_eq!(size("ws-a"), 10 + record);
-        assert_eq!(size(&format!("zephyr@{}", "a".repeat(12))), 1000);
-    }
-
-    #[test]
-    fn removing_the_last_commit_removes_the_repository_directory() {
-        let f = fixture();
-        let repo = f.home.checkouts_dir().join("lib-5e6f7a8b");
-        fs::create_dir_all(repo.join("b".repeat(40))).unwrap();
-        collect(&f.home, false).unwrap();
-        assert!(!repo.exists());
-    }
-
-    #[test]
-    fn gc_removes_zephyr_indexes_named_by_revision() {
-        let f = fixture();
-        project(&f, "a", "riscv64-zephyr-elf");
-        let index = f.home.zephyr_index_dir().join("0123456789abcdef");
-        fs::create_dir_all(index.join("boards")).unwrap();
-        fs::write(
-            index.join(super::super::zephyr_index::COMPLETE),
-            "https://github.com/zephyrproject-rtos/zephyr v4.2.0\n",
-        )
-        .unwrap();
-        let usage = usage(&f.home).unwrap();
-        assert!(!usage.shared.iter().any(|(n, _)| n.contains("zephyr-index")));
-        let dry = collect(&f.home, true).unwrap();
-        assert!(
-            names(&dry.removed).contains(&"zephyr v4.2.0"),
-            "{:?}",
-            names(&dry.removed)
-        );
-        collect(&f.home, false).unwrap();
-        assert!(!index.exists());
-    }
-
-    #[test]
-    fn gc_keeps_the_base_of_a_derived_workspace() {
-        let f = fixture();
-        let a = project(&f, "a", "riscv64-zephyr-elf");
-        let path = a.join(PROJECT_STATE_DIR).join(STATE_FILE);
-        let mut state: ProjectState = fsutil::read_json(&path).unwrap().unwrap();
-        state.base_workspace = Some(StoreRef {
-            key: "ws-old".into(),
-            path: PathBuf::new(),
-        });
-        fsutil::write_json(&path, &state).unwrap();
-        let removed = collect(&f.home, false).unwrap().removed;
-        assert!(
-            !names(&removed).contains(&"ws-old"),
-            "{:?}",
-            names(&removed)
-        );
-        assert!(f.home.root().join("workspaces/ws-old").is_dir());
-
-        // Without a readable state.json, the registry says the same.
-        fs::remove_file(&path).unwrap();
-        let mut registry = registry::load(&f.home).unwrap();
-        for entry in registry.projects.values_mut() {
-            entry.base_workspace = Some("ws-old".into());
+                .filter(|s| s.kind == kind)
+                .map(|s| s.name.clone())
+                .collect()
         }
-        fsutil::write_json(&f.home.registry_path(), &registry).unwrap();
-        let removed = collect(&f.home, false).unwrap().removed;
-        assert!(
-            !names(&removed).contains(&"ws-old"),
-            "{:?}",
-            names(&removed)
-        );
     }
 
     #[test]
-    fn gc_skips_stores_in_use_by_another_process() {
+    fn keeps_what_projects_and_the_global_default_use() {
         let f = fixture();
-        project(&f, "a", "riscv64-zephyr-elf");
-        let _held = super::super::lock(&f.home, "workspace-ws-old").unwrap();
-        let report = collect(&f.home, false).unwrap();
-        assert_eq!(names(&report.busy), ["ws-old"]);
-        assert!(f.home.root().join("workspaces/ws-old").is_dir());
-    }
+        f.version("v4.2.0", "0.17.4", &["riscv64-zephyr-elf"]);
+        f.version("v4.1.0", "0.17.0", &["arm-zephyr-eabi"]);
+        f.version("v4.0.0", "0.17.0", &["arm-zephyr-eabi"]);
+        f.project("a", "v4.2.0");
+        version::write_file(
+            &f.home.global_version_path(),
+            &ZephyrVersion::parse("v4.1.0").unwrap(),
+        )
+        .unwrap();
 
-    #[test]
-    fn unreadable_state_keeps_the_whole_sdk() {
-        let f = fixture();
-        let a = project(&f, "a", "riscv64-zephyr-elf");
-        fs::remove_file(a.join(PROJECT_STATE_DIR).join(STATE_FILE)).unwrap();
         let report = collect(&f.home, true).unwrap();
-        assert_eq!(names(&report.removed), ["ws-old", "py-old", "0.16.8"]);
+        assert_eq!(f.names(Kind::Version, &report), ["v4.0.0"]);
+        assert!(f.names(Kind::Sdk, &report).is_empty(), "{report:?}");
+        assert!(
+            f.home.version_dir("v4.0.0").exists(),
+            "dry run removes nothing"
+        );
+
+        let report = collect(&f.home, false).unwrap();
+        assert_eq!(f.names(Kind::Version, &report), ["v4.0.0"]);
+        assert!(!f.home.version_dir("v4.0.0").exists());
+        assert!(f.home.version_dir("v4.1.0").exists());
+        assert!(f.home.sdk_install_dir("0.17.0").exists());
+    }
+
+    #[test]
+    fn a_project_that_moved_on_frees_its_version_and_sdk() {
+        let f = fixture();
+        f.version("v4.2.0", "0.17.4", &["riscv64-zephyr-elf"]);
+        f.version("v4.1.0", "0.17.0", &["arm-zephyr-eabi"]);
+        let root = f.project("a", "v4.1.0");
+        fs::write(root.join(version::VERSION_FILE), "v4.2.0\n").unwrap();
+        let report = collect(&f.home, false).unwrap();
+        assert_eq!(f.names(Kind::Version, &report), ["v4.1.0"]);
+        assert_eq!(f.names(Kind::Sdk, &report), ["0.17.0"]);
+        assert_eq!(
+            f.names(Kind::Toolchain, &report),
+            ["0.17.0/arm-zephyr-eabi"]
+        );
+        assert!(f.home.sdk_install_dir("0.17.4").exists());
+    }
+
+    #[test]
+    fn removed_projects_lose_their_data_and_record() {
+        let f = fixture();
+        f.version("v4.2.0", "0.17.4", &[]);
+        let root = f.project("gone", "v4.2.0");
+        f.project("kept", "v4.2.0");
+        fs::remove_dir_all(&root).unwrap();
+        let report = collect(&f.home, false).unwrap();
+        assert_eq!(report.pruned, [root.display().to_string()]);
+        assert_eq!(
+            f.names(Kind::Project, &report),
+            [root.display().to_string()]
+        );
+        assert_eq!(uses::load(&f.home).projects.len(), 1);
+        // The version the remaining project uses stays.
+        assert!(f.names(Kind::Version, &report).is_empty());
+    }
+
+    #[test]
+    fn zem_05_leftovers_and_interrupted_installs_go() {
+        let f = fixture();
+        for path in f.home.legacy_paths() {
+            if path.extension().is_some() {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, "{}").unwrap();
+            } else {
+                fs::create_dir_all(path.join("x")).unwrap();
+            }
+        }
+        fs::create_dir_all(f.home.version_dir("v4.3.0").join("workspace")).unwrap();
+        let report = collect(&f.home, false).unwrap();
+        assert_eq!(
+            f.names(Kind::Legacy, &report).len(),
+            f.home.legacy_paths().len()
+        );
+        assert!(f.home.legacy_paths().iter().all(|p| !p.exists()));
+        assert!(!f.home.version_dir("v4.3.0").exists());
+    }
+
+    #[test]
+    fn a_busy_version_keeps_itself_and_every_sdk() {
+        let f = fixture();
+        f.version("v4.2.0", "0.17.4", &["riscv64-zephyr-elf"]);
+        let v = ZephyrVersion::parse("v4.2.0").unwrap();
+        let _held = super::super::lock(&f.home, &version_env::lock_name(&v)).unwrap();
+        let report = collect(&f.home, false).unwrap();
+        assert!(report.removed.is_empty(), "{report:?}");
+        assert!(f.home.version_dir("v4.2.0").exists());
+        assert!(f.home.sdk_install_dir("0.17.4").exists());
+        assert_eq!(report.busy.len(), 3);
+    }
+
+    #[test]
+    fn versions_from_other_releases_keep_every_sdk() {
+        let f = fixture();
+        f.version("v4.2.0", "0.17.4", &[]);
+        fs::write(
+            f.home.version_dir("v4.2.0").join("state.json"),
+            r#"{"schema": 99, "complete": true}"#,
+        )
+        .unwrap();
+        let report = collect(&f.home, false).unwrap();
+        assert!(report.removed.is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn usage_lists_versions_with_their_users_and_parts() {
+        let f = fixture();
+        f.version("v4.2.0", "0.17.4", &["riscv64-zephyr-elf"]);
+        let root = f.project("a", "v4.2.0");
+        let usage = usage(&f.home).unwrap();
+        let v = usage
+            .stores
+            .iter()
+            .find(|s| s.kind == Kind::Version)
+            .unwrap();
+        assert_eq!(v.users, [root.display().to_string()]);
+        assert_eq!(
+            v.detail.as_deref(),
+            Some("HAL hal_espressif; riscv64-zephyr-elf")
+        );
+        assert_eq!(usage.projects, [root.display().to_string()]);
     }
 }

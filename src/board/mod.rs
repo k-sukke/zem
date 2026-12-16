@@ -124,7 +124,7 @@ pub enum BoardError {
     #[diagnostic(
         code(zem::board::not_in_zephyr),
         help(
-            "board names change between Zephyr releases; check boards/ in this release or pick another version. A custom board goes in the project's boards/<vendor>/<board>/board.yml, or in a module of west.yml whose zephyr/module.yml sets `board_root`"
+            "board names change between Zephyr releases; check boards/ in this release or pick another version. `zem board list --all <name>` searches this release; a custom board goes in the project's boards/<vendor>/<board>/board.yml. Boards that only a HAL defines are not supported"
         )
     )]
     NotInZephyr { board: String, version: String },

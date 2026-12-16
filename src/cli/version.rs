@@ -69,7 +69,7 @@ fn warn(message: impl std::fmt::Display) {
 
 /// The exact version `spec` names. Installed exact versions need no release list, so
 /// switching between them works offline.
-fn pick(home: &ZemHome, spec: &str) -> Result<ZephyrVersion> {
+pub(super) fn pick(home: &ZemHome, spec: &str) -> Result<ZephyrVersion> {
     let spec = tags::Spec::parse(spec)?;
     if let Some(exact) = spec.exact() {
         exact.ensure_supported()?;
@@ -237,7 +237,7 @@ pub fn list(ctx: &Context, args: ListArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn install(home: &ZemHome, version: &ZephyrVersion, verbose: bool) -> Result<()> {
+pub(super) fn install(home: &ZemHome, version: &ZephyrVersion, verbose: bool) -> Result<()> {
     if version::is_installed(home, version) {
         return Ok(());
     }

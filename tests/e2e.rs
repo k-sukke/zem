@@ -10,6 +10,8 @@ use assert_cmd::Command;
 use serde_json::Value;
 use tempfile::TempDir;
 
+const VERSION: &str = "v4.2.2";
+
 struct Env {
     home: PathBuf,
     _tmp_home: Option<TempDir>,
@@ -40,29 +42,40 @@ impl Env {
         let mut cmd = Command::cargo_bin("zem").unwrap();
         cmd.current_dir(project)
             .env("ZEM_HOME", &self.home)
+            .env_remove("ZEM_ZEPHYR_VERSION")
             .env("NO_COLOR", "1");
         cmd
     }
 
-    fn project(&self, args: &[&str]) -> TempDir {
+    /// A hello world app on `VERSION`, installed.
+    fn project(&self) -> TempDir {
         let dir = tempfile::tempdir().unwrap();
         self.zem(dir.path())
-            .args(["init", "--yes", "--name", "e2e"])
-            .args(args)
+            .args(["init", "--yes", "--name", "e2e", VERSION])
             .assert()
             .success();
         dir
     }
 
-    fn sync(&self, project: &Path) -> String {
+    /// `zem board add` with every blob accepted (no terminal to ask on).
+    fn add(&self, project: &Path, board: &str) -> String {
         let out = self
             .zem(project)
-            .args(["sync", "--accept-blobs"])
+            .args(["board", "add", board, "--accept-blobs"])
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert!(out.status.success(), "sync failed:\n{stderr}");
+        assert!(out.status.success(), "board add failed:\n{stderr}");
         stderr
+    }
+
+    fn build(&self, project: &Path, board: &str) -> PathBuf {
+        let dir = format!("build-{}", board.replace('/', "_"));
+        self.zem(project)
+            .args(["west", "build", "-b", board, "-d", &dir])
+            .assert()
+            .success();
+        project.join(dir)
     }
 }
 
@@ -95,45 +108,56 @@ fn poisoned_bin() -> TempDir {
     dir
 }
 
+fn read_json(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
 #[test]
 #[ignore = "downloads Zephyr and the SDK; run explicitly"]
 fn builds_hello_world_isolated_from_host_setup() {
     let env = Env::new();
     let sdk_root = fs::canonicalize(&env.home).unwrap().join("sdk");
+    let app = env.project();
+    assert_eq!(
+        fs::read_to_string(app.path().join(".zephyr-version")).unwrap(),
+        format!("{VERSION}\n")
+    );
 
-    let c3 = env.project(&["--board", "esp32c3_devkitm"]);
-    env.sync(c3.path());
-    env.zem(c3.path())
-        .args(["west", "build"])
-        .assert()
-        .success();
-    let build = c3.path().join("build");
+    env.add(app.path(), "esp32c3_devkitm");
+    let build = env.build(app.path(), "esp32c3_devkitm");
     assert!(build.join("zephyr/zephyr.elf").is_file());
     assert!(cmake_cache_value(&build, "CMAKE_C_COMPILER:").starts_with(sdk_root.to_str().unwrap()));
     let config = fs::read_to_string(build.join("zephyr/.config")).unwrap();
     assert!(config.contains("CONFIG_ZEPHYR_HAL_ESPRESSIF_MODULE=y"));
     assert!(
         !config.contains("CONFIG_ZEPHYR_MBEDTLS_MODULE=y"),
-        "modules of other projects leaked into the build"
+        "modules no board asked for leaked into the build"
     );
 
-    let s3 = env.project(&["--board", "esp32s3_devkitc"]);
-    env.sync(s3.path());
+    // Same HAL, another toolchain; host setups must not leak in.
+    env.add(app.path(), "esp32s3_devkitc/esp32s3/procpu");
     let poison = poisoned_bin();
     let path = std::env::join_paths(
         std::iter::once(poison.path().to_path_buf())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    env.zem(s3.path())
+    env.zem(app.path())
         .env("PATH", path)
         .env("IDF_PATH", "/bogus/esp-idf")
         .env("ZEPHYR_BASE", "/bogus/zephyr")
         .env("VIRTUAL_ENV", "/bogus/venv")
-        .args(["west", "build"])
+        .args([
+            "west",
+            "build",
+            "-b",
+            "esp32s3_devkitc/esp32s3/procpu",
+            "-d",
+            "build-s3",
+        ])
         .assert()
         .success();
-    let build = s3.path().join("build");
+    let build = app.path().join("build-s3");
     let compiler = cmake_cache_value(&build, "CMAKE_C_COMPILER:");
     assert!(
         compiler.starts_with(sdk_root.to_str().unwrap()),
@@ -145,17 +169,9 @@ fn builds_hello_world_isolated_from_host_setup() {
     );
     assert!(build.join("zephyr/zephyr.bin").is_file());
 
-    let activate = s3.path().join(".zem/activate.sh");
-    assert!(activate.is_file());
-
-    // A second vendor: Cortex-M with the Arm toolchain and CMSIS from the release's west.yml.
-    let pico = env.project(&["--board", "rpi_pico"]);
-    env.sync(pico.path());
-    env.zem(pico.path())
-        .args(["west", "build"])
-        .assert()
-        .success();
-    let build = pico.path().join("build");
+    // A second vendor: Cortex-M with the Arm toolchain and CMSIS.
+    env.add(app.path(), "rpi_pico");
+    let build = env.build(app.path(), "rpi_pico");
     let compiler = cmake_cache_value(&build, "CMAKE_C_COMPILER:");
     assert!(compiler.contains("arm-zephyr-eabi"), "{compiler}");
     let config = fs::read_to_string(build.join("zephyr/.config")).unwrap();
@@ -164,88 +180,57 @@ fn builds_hello_world_isolated_from_host_setup() {
     assert!(build.join("zephyr/zephyr.uf2").is_file());
 
     // A third vendor: Renesas RA, also Cortex-M, with hal_renesas.
-    let ra = env.project(&["--board", "fpb_ra6e2"]);
-    env.sync(ra.path());
-    env.zem(ra.path())
-        .args(["west", "build"])
-        .assert()
-        .success();
-    let build = ra.path().join("build");
+    env.add(app.path(), "fpb_ra6e2");
+    let build = env.build(app.path(), "fpb_ra6e2");
     let config = fs::read_to_string(build.join("zephyr/.config")).unwrap();
     assert!(config.contains("CONFIG_ZEPHYR_HAL_RENESAS_MODULE=y"));
     assert!(build.join("zephyr/zephyr.hex").is_file());
-}
 
-fn read_json(path: &Path) -> Value {
-    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    // The project holds only what the user wrote.
+    assert!(!app.path().join(".zem").exists());
 }
 
 #[test]
 #[ignore = "downloads Zephyr; run explicitly"]
-fn projects_share_a_workspace_only_with_the_same_manifest() {
+fn projects_on_one_version_share_its_environment() {
     let env = Env::new();
-
-    let a = env.project(&["--board", "esp32c3_devkitm"]);
-    // init resolved the board in Zephyr's metadata and imported its HAL.
-    let west_yml = fs::read_to_string(a.path().join("west.yml")).unwrap();
-    assert!(west_yml.contains("- hal_espressif"), "{west_yml}");
-    env.sync(a.path());
-    let state_a = read_json(&a.path().join(".zem/state.json"));
-    let workspace = PathBuf::from(state_a["workspace"]["path"].as_str().unwrap());
-    let marker = read_json(&workspace.join(".zem-store.json"));
+    let a = env.project();
+    env.add(a.path(), "esp32c3_devkitm");
+    let state = read_json(&env.home.join("versions").join(VERSION).join("state.json"));
     assert!(
-        marker["blobs_fetched"]
+        state["hals"]
             .as_array()
             .unwrap()
             .contains(&"hal_espressif".into())
     );
     assert!(
+        state["blobs"]
+            .as_array()
+            .unwrap()
+            .contains(&"hal_espressif".into())
+    );
+    let workspace = env.home.join("versions").join(VERSION).join("workspace");
+    assert!(
         workspace
             .join("modules/hal/espressif/zephyr/blobs")
             .exists()
     );
-    assert_eq!(state_a["targets"][0]["soc"], "esp32c3");
-    assert!(
-        PathBuf::from(state_a["zephyr_base"].as_str().unwrap())
-            .join("VERSION")
-            .is_file()
-    );
-    let lock = fs::read_to_string(a.path().join("zem.lock")).unwrap();
-    assert!(lock.contains("name = \"hal_espressif\""), "{lock}");
 
+    // Adding it again, or from another project on the same version, fetches nothing.
+    let b = env.project();
     let started = Instant::now();
-    let second = env.sync(a.path());
-    assert!(second.contains("up to date"), "{second}");
+    let second = env.add(b.path(), "esp32c3_devkitm");
+    assert!(second.contains("ready"), "{second}");
     assert!(
         started.elapsed().as_secs() < 30,
-        "no-op sync took {:?}",
+        "no-op board add took {:?}",
         started.elapsed()
     );
 
-    // Another board of the same vendor writes the same west.yml: one workspace.
-    let b = env.project(&["--board", "esp32s3_devkitc"]);
-    env.sync(b.path());
-    let state_b = read_json(&b.path().join(".zem/state.json"));
-    assert_eq!(state_a["workspace"]["key"], state_b["workspace"]["key"]);
-
-    // A different manifest gets a workspace of its own; a's is untouched.
-    let path = b.path().join("west.yml");
-    let text = fs::read_to_string(&path)
-        .unwrap()
-        .replace("- hal_espressif", "- hal_espressif\n          - mbedtls");
-    fs::write(&path, text).unwrap();
-    env.sync(b.path());
-    let state_b = read_json(&b.path().join(".zem/state.json"));
-    assert_ne!(state_a["workspace"]["key"], state_b["workspace"]["key"]);
-    assert!(state_b["modules"]["mbedtls"].is_string());
-    let state_a = read_json(&a.path().join(".zem/state.json"));
-    let modules_a: Vec<_> = state_a["modules"].as_object().unwrap().keys().collect();
-    assert_eq!(modules_a, ["hal_espressif"]);
+    let uses = read_json(&env.home.join("project-uses.json"));
+    assert!(uses["projects"].as_object().unwrap().len() >= 2);
     env.zem(a.path())
-        .args(["sync", "--locked"])
+        .args(["uninstall", VERSION])
         .assert()
-        .success();
-
-    let registry = read_json(&env.home.join("projects.json"));
-    assert!(registry["projects"].as_object().unwrap().len() >= 2);
+        .failure();
 }

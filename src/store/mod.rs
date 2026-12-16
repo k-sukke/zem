@@ -4,16 +4,13 @@
 mod file_lock;
 
 pub use file_lock::FileLock;
-pub mod checkout;
 pub mod download;
 pub mod gc;
-pub mod registry;
 pub mod sdk;
 pub mod uses;
 pub mod uv;
 pub mod venv;
 pub mod workspace;
-pub mod zephyr_index;
 
 use std::path::{Path, PathBuf};
 

@@ -2,12 +2,53 @@
 
 Releases before 0.3.0 are listed on the [GitHub releases page](https://github.com/k-sukke/zem/releases).
 
-## Unreleased
+## 0.6.0
+
+zem is now a version manager for Zephyr, in the spirit of rustup and nvm: a project pins its Zephyr in
+`.zephyr-version`, each version is set up once in `~/.zem/versions/`, and boards fetch what they need as they are
+built. zem 0.5's project mode is gone; there is no migration (see "Upgrading from zem 0.5" in the README).
+
+### Changed
+
+- **`.zephyr-version` replaces `zem.toml`, `zem.lock` and the project's `west.yml`.** The file holds one exact
+  release tag (`v4.2.1`) or a full commit SHA. zem looks for it in the current folder and its parents (up to the
+  home directory); `ZEM_ZEPHYR_VERSION` overrides it and `~/.zem/version` (`zem use --global`) applies where there
+  is none. In a zem 0.5 project (`zem.toml` or `zem.lock`), every command stops and says to run `zem use`.
+- **One environment per Zephyr version** in `~/.zem/versions/<version>/`: a west workspace with Zephyr and only the
+  HALs boards asked for, a venv (Python 3.12, west, Zephyr's base and run-test requirements, cmake, ninja) and the
+  SDK Zephyr names, shared by versions. Projects on one version share its environment. Shared workspaces,
+  per-manifest venvs, shared checkouts and `zem init`'s board index are gone; `zem cache gc` removes them.
+- **`zem west build` fetches what the board needs first** (its HAL and the HAL's Python requirements, its
+  toolchain), taking the board from `-b` or the build directory's CMake cache. In a terminal it asks once; blob
+  licenses of a HAL fetched just then are asked per module. Without a terminal it fetches nothing and names the
+  `zem board add` command to run. Any board of the version can be built: there is no list of declared boards, and
+  `-b` is no longer required when a project had several.
+- **Project data moved to `~/.zem/projects/`.** The west config, the activate scripts and `zem shell`'s rc files
+  are no longer in the project's `.zem/`, and zem no longer adds `.zem/` to `.gitignore`. `zem env --path` prints
+  the activate script for a shell.
+- `zem init [VERSION]` creates the hello world app and `.zephyr-version`, then installs the version (`--no-install`
+  skips that). It no longer asks for a board or writes a west.yml.
+- `zem cache list` shows each version with its HALs, toolchains and the projects that use it. `zem cache gc`
+  removes versions no project (and not the global default) uses, the SDKs and toolchains only they used, the data
+  of projects that no longer exist, interrupted installs and what zem 0.5 left in `~/.zem`.
+- `zem doctor` checks where the version comes from, the version's environment (venv, Zephyr's commit, HALs, SDK
+  and toolchains) and that the project's data directory is writable, and reads the board for its flash checks from
+  the CMake cache.
 
 ### Added
 
+- `zem list [--all | --installed]`: Zephyr's releases from `git ls-remote` (cached for a day), the installed ones
+  and the current one marked.
+- `zem use [--global] <version>`: pins `4.2` (the newest v4.2.x), `v4.2.0`, `latest` or a commit SHA, and installs it.
+  Installed versions switch offline.
+- `zem current`, `zem install [version]`, `zem uninstall [--force] <version>` (refused while a project or the
+  global default uses the version).
+- `zem board add <board>... [--accept-blobs[=MODULE,...]]` and `zem board list [--all] [filter]`.
+
+### Added (vendors)
+
 - **Renesas.** A third vendor profile (`soc/renesas`, `hal_renesas` plus CMSIS on Arm): `fpb_ra6e2`, `fpb_ra4e1`, `ek_ra6m5`,
-  `ek_ra8m1` in `zem init`'s list and other Renesas boards of the tree. Built, flashed and booted on an FPB-RA6E2
+  `ek_ra8m1` and other Renesas boards of the tree. Built, flashed and booted on an FPB-RA6E2
   (console on the J-Link OB's virtual COM port) and an FPB-RA4E1 (console over RTT; RTT also read on the FPB-RA6E2; the README has the J-Link
   settings it needs and a workaround for `west rtt` on macOS before Zephyr v4.4.0) with `zem west flash` and the
   board's J-Link OB; the SEGGER J-Link Software is installed by the user. RX, RZ, R-Car and SmartBond are untested.
@@ -15,7 +56,7 @@ Releases before 0.3.0 are listed on the [GitHub releases page](https://github.co
 
 ### Fixed
 
-- **Zephyr SDK 1.x.** `zem sync` failed for Zephyr v4.4 (SDK 1.0.1) with no asset
+- **Zephyr SDK 1.x.** Setting up Zephyr v4.4 failed (SDK 1.0.1) with no asset
   `toolchain_macos-aarch64_arm-zephyr-eabi`: SDK 1.0 renamed its toolchain assets
   (`toolchain_gnu_<host>_<toolchain>`) and keeps toolchains under `gnu/`. zem no longer spells either out per
   release: it takes the toolchain asset from the names in the release's `sha256.sum` and unpacks it where the SDK's

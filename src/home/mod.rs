@@ -2,8 +2,6 @@ pub mod keys;
 
 use std::path::{Path, PathBuf};
 
-pub use keys::{VenvKey, WestVenvKey, WorkspaceKey};
-
 use crate::error::{Result, ZemError};
 use crate::platform;
 
@@ -47,17 +45,18 @@ impl ZemHome {
         &self.root
     }
 
-    pub fn workspaces_dir(&self) -> PathBuf {
-        self.root.join("workspaces")
-    }
-
-    /// Project checkouts shared between workspaces, one per URL and commit.
-    pub fn checkouts_dir(&self) -> PathBuf {
-        self.root.join("checkouts")
-    }
-
-    pub fn venvs_dir(&self) -> PathBuf {
-        self.root.join("venvs")
+    /// What zem 0.5 kept and nothing reads anymore (shared workspaces, project venvs, shared
+    /// checkouts, `zem init`'s board index, the west venv, the project registry); `zem cache
+    /// gc` removes them.
+    pub fn legacy_paths(&self) -> Vec<PathBuf> {
+        vec![
+            self.root.join("workspaces"),
+            self.root.join("venvs"),
+            self.root.join("checkouts"),
+            self.cache_dir().join("zephyr-index"),
+            self.tools_dir().join("west"),
+            self.root.join("projects.json"),
+        ]
     }
 
     pub fn sdk_dir(&self) -> PathBuf {
@@ -86,12 +85,6 @@ impl ZemHome {
 
     pub fn zephyr_cache_dir(&self) -> PathBuf {
         self.cache_dir().join("zephyr")
-    }
-
-    /// Sparse checkouts of Zephyr's board and SoC metadata that `zem init` reads to find a
-    /// board's modules before any workspace exists.
-    pub fn zephyr_index_dir(&self) -> PathBuf {
-        self.cache_dir().join("zephyr-index")
     }
 
     /// Stores are moved here before deletion, so an interrupted delete never leaves a
@@ -139,18 +132,6 @@ impl ZemHome {
         self.cache_dir().join("zephyr-tags.json")
     }
 
-    pub fn registry_path(&self) -> PathBuf {
-        self.root.join("projects.json")
-    }
-
-    pub fn workspace_dir(&self, key: &WorkspaceKey) -> PathBuf {
-        self.workspaces_dir().join(key.dir_name())
-    }
-
-    pub fn venv_dir(&self, key: &VenvKey) -> PathBuf {
-        self.venvs_dir().join(key.dir_name())
-    }
-
     pub fn sdk_install_dir(&self, version: &str) -> PathBuf {
         self.sdk_dir().join(format!("{SDK_DIR_PREFIX}{version}"))
     }
@@ -167,11 +148,6 @@ impl ZemHome {
 
     pub fn uv_bin(&self, version: &str) -> PathBuf {
         self.uv_dir(version).join(crate::platform::exe_name("uv"))
-    }
-
-    /// Shared, read-mostly venvs for west (never garbage-collected as project venvs are).
-    pub fn west_venv_dir(&self, key: &WestVenvKey) -> PathBuf {
-        self.tools_dir().join("west").join(key.dir_name())
     }
 }
 
@@ -190,7 +166,5 @@ mod tests {
             home.sdk_install_dir("0.17.4"),
             Path::new("zh").join("sdk").join("zephyr-sdk-0.17.4")
         );
-        let ws = WorkspaceKey::new("{}", &Default::default());
-        assert!(home.workspace_dir(&ws).starts_with(home.workspaces_dir()));
     }
 }

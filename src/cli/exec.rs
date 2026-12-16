@@ -94,7 +94,7 @@ pub fn west(ctx: &Context, args: WestArgs) -> Result<ExitCode> {
     if let Some(board) = board {
         super::provision::ensure_board(&mut session, &board)?;
     }
-    let env = session.env().without_git_repository(&[]);
+    let env = session.env().without_git_repository();
     let mut cmd = session.west_command(&env);
     cmd.args(&args.args);
     hand_over(cmd)
