@@ -203,7 +203,7 @@ README と CHANGELOG に、`[env]`・`build_tools = "host"`・`[python].requirem
 |---|---|
 | macOS（Apple Silicon） | 通過。`zem init 4.2` → v4.2.2 を 1 分 18 秒で導入。端末なしの `zem west build -b xiao_esp32c3` は `BoardNotReady`。疑似端末で `y`（HAL と toolchain を取得）→ blob は `n` → ビルド 1 分 17 秒 → `zem west flash` → `Hello World! xiao_esp32c3/esp32c3`（build dbb536326e61）。`zem use 4.1` → v4.1.0 を導入、端末なしの `zem board add` は blob を除いて取得、ビルド・書き込み・起動（build 7823374e8721）。`zem uninstall v4.1.0` は使用中で拒否、`zem cache gc` は v4.2.2・SDK 0.17.4・toolchain の 1.6 GiB を削除。ホストの `IDF_PATH` / `IDF_TOOLS_PATH` があってもビルドは SDK の toolchain を使った |
 | Ubuntu 24.04（aarch64、UTM） | 通過。macOS と同じ手順（init 53 秒、疑似端末のビルド 52 秒、4.2.2 と 4.1.0 の書き込みと起動、gc 1.7 GiB、doctor） |
-| Windows 11 ARM（UTM） | 未確認。VM から zem・Git for Windows・OpenSSH Server が消え、LongPathsEnabled が 0 になっていた（作り直されたか巻き戻された）。セットアップは利用者の判断待ち |
+| Windows 11 ARM（UTM、x86_64 の zem.exe をエミュレーション） | 通過。VM から Git for Windows・OpenSSH Server が消え LongPathsEnabled が 0 だったので入れ直した（Git 2.56.1）。init 108 秒、`ssh -tt` の端末で `y` / blob `n` → ビルド、COM4 に書き込み・起動（v4.2.2 と v4.1.0）、使用中の uninstall 拒否、gc、`zem env --shell powershell` / `cmd` の `--path` のスクリプト、doctor（long paths と core.longpaths が有効） |
 
 見つかったこと:
 
