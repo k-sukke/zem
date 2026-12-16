@@ -197,7 +197,21 @@
 README と CHANGELOG に、`[env]`・`build_tools = "host"`・`[python].requirements` が無くなったこと、0.5 の残りを消す前の
 `--dry-run` を書いた。
 
-## 未解決事項
+## 実機確認（2026-12-17、main の a6ed3fe、XIAO ESP32C3）
+
+| 環境 | 結果 |
+|---|---|
+| macOS（Apple Silicon） | 通過。`zem init 4.2` → v4.2.2 を 1 分 18 秒で導入。端末なしの `zem west build -b xiao_esp32c3` は `BoardNotReady`。疑似端末で `y`（HAL と toolchain を取得）→ blob は `n` → ビルド 1 分 17 秒 → `zem west flash` → `Hello World! xiao_esp32c3/esp32c3`（build dbb536326e61）。`zem use 4.1` → v4.1.0 を導入、端末なしの `zem board add` は blob を除いて取得、ビルド・書き込み・起動（build 7823374e8721）。`zem uninstall v4.1.0` は使用中で拒否、`zem cache gc` は v4.2.2・SDK 0.17.4・toolchain の 1.6 GiB を削除。ホストの `IDF_PATH` / `IDF_TOOLS_PATH` があってもビルドは SDK の toolchain を使った |
+| Ubuntu 24.04（aarch64、UTM） | 通過。macOS と同じ手順（init 53 秒、疑似端末のビルド 52 秒、4.2.2 と 4.1.0 の書き込みと起動、gc 1.7 GiB、doctor） |
+| Windows 11 ARM（UTM） | 未確認。VM から zem・Git for Windows・OpenSSH Server が消え、LongPathsEnabled が 0 になっていた（作り直されたか巻き戻された）。セットアップは利用者の判断待ち |
+
+見つかったこと:
+
+- バージョンを切り替えた後の `zem west build`（`-b` なし）は、zem が CMakeCache を消すので west がボードを知らず失敗する。注記は
+  `-b xiao_esp32c3` を案内する（設計どおり）が、`-b` を付けない習慣が切り替えで崩れる。
+- 確認の表示は dialoguer のテーマで `(y/n) › yes` / `(y/n) › no`（既定値が入った状態）で、README とコメントの `[Y/n]` / `[y/N]` と違う。
+
+
 
 設計 §11 の表を参照。ユーザーの判断待ち:
 
