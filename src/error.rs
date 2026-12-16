@@ -331,6 +331,20 @@ pub enum ZemError {
     )]
     LegacyProject { root: PathBuf, file: PathBuf },
 
+    #[error("Zephyr {version} is not installed")]
+    #[diagnostic(
+        code(zem::version::not_installed),
+        help("`zem list --installed` shows the installed versions")
+    )]
+    VersionNotInstalled { version: String },
+
+    #[error("Zephyr {version} is still used by:{}", bullet_list(.users))]
+    #[diagnostic(
+        code(zem::version::in_use),
+        help("switch those to another version first, or pass --force to remove it anyway")
+    )]
+    VersionInUse { version: String, users: Vec<String> },
+
     #[error("could not list Zephyr's releases from {url}")]
     #[diagnostic(
         code(zem::version::release_list),

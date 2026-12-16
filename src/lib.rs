@@ -10,6 +10,7 @@ pub mod lockfile;
 pub mod manifest;
 pub mod platform;
 pub mod process;
+pub mod progress;
 pub mod project;
 pub mod serial;
 pub mod session;

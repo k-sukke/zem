@@ -145,6 +145,19 @@ fn references(home: &ZemHome, registry: &Registry) -> (References, Vec<PathBuf>,
         }
         live.push(root);
     }
+    // Installed Zephyr versions keep their SDK and toolchains.
+    for (vdir, state) in crate::version::env::installed_states(home) {
+        refs.sdks
+            .entry(state.sdk_version.clone())
+            .or_default()
+            .push(vdir.dir.clone());
+        for tc in &state.toolchains {
+            refs.toolchains
+                .entry((state.sdk_version.clone(), tc.clone()))
+                .or_default()
+                .push(vdir.dir.clone());
+        }
+    }
     (refs, live, stale)
 }
 
@@ -638,6 +651,34 @@ mod tests {
         assert_eq!(subdirs(&f.home.trash_dir()), []);
         assert_eq!(registry::load(&f.home).unwrap().projects.len(), 1);
         assert!(collect(&f.home, false).unwrap().removed.is_empty());
+    }
+
+    #[test]
+    fn installed_versions_keep_their_sdk() {
+        use crate::version::ZephyrVersion;
+        use crate::version::env::{STATE_SCHEMA as VERSION_SCHEMA, VersionDir, VersionState};
+        let f = fixture();
+        let vdir = VersionDir::new(&f.home, &ZephyrVersion::parse("v4.2.0").unwrap());
+        fs::create_dir_all(&vdir.dir).unwrap();
+        vdir.write_state(&VersionState {
+            schema: VERSION_SCHEMA,
+            version: "v4.2.0".into(),
+            zephyr_commit: "c".into(),
+            sdk_version: "0.16.8".into(),
+            python: "3.12".into(),
+            hals: vec![],
+            toolchains: vec![],
+            blobs: vec![],
+            freeze: vec![],
+            complete: true,
+        })
+        .unwrap();
+        let removed = collect(&f.home, true).unwrap().removed;
+        assert!(
+            !names(&removed).contains(&"0.16.8"),
+            "{:?}",
+            names(&removed)
+        );
     }
 
     #[test]
