@@ -164,6 +164,23 @@ pub fn stm32cubeprogrammer_lookup() -> Vec<ToolCandidate> {
     imp::stm32cubeprogrammer_lookup()
 }
 
+/// How west's rfp runner finds `rfp-cli` on this OS. From Zephyr v4.3 (`registry`), the runner
+/// on Windows takes it from the folder of Renesas Flash Programmer that the registry names, and
+/// uses PATH only when the registry has none; before v4.3, and on other OSes, it uses PATH.
+pub fn rfp_lookup(registry: bool) -> Vec<ToolCandidate> {
+    imp::rfp_lookup(registry)
+}
+
+/// The program of a shell command such as `"C:\...\RFPV3.exe" "%1"`: the first quoted string,
+/// which the rfp runner takes with `"(.*?)".*` (nothing unless the command starts with a quote).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn quoted_program(command: &str) -> Option<&str> {
+    command
+        .strip_prefix('"')?
+        .split_once('"')
+        .map(|(program, _)| program)
+}
+
 /// Mark a file executable (a no-op on Windows, where the extension decides).
 #[cfg(test)]
 pub fn make_executable(path: &Path) -> io::Result<()> {
@@ -329,6 +346,16 @@ pub fn install_hint(tool: &str) -> Option<InstallHint> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn takes_the_quoted_program_of_a_shell_command() {
+        assert_eq!(
+            quoted_program(r#""C:\Program Files\Renesas\RFP\RFPV3.exe" "%1""#),
+            Some(r"C:\Program Files\Renesas\RFP\RFPV3.exe")
+        );
+        assert_eq!(quoted_program(r"C:\RFP\RFPV3.exe %1"), None);
+        assert_eq!(quoted_program(r#""unterminated"#), None);
+    }
 
     #[test]
     fn venv_python_lives_in_bin_dir() {

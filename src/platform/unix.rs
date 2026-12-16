@@ -119,6 +119,11 @@ pub fn jlink_lookup() -> Vec<super::ToolCandidate> {
     vec![super::ToolCandidate::OnPath("JLinkExe")]
 }
 
+/// Not on Windows, the runner runs `rfp-cli` from PATH, whatever the Zephyr version.
+pub fn rfp_lookup(_registry: bool) -> Vec<super::ToolCandidate> {
+    vec![super::ToolCandidate::OnPath("rfp-cli")]
+}
+
 /// Linux: PATH, then `~/STMicroelectronics/...`. macOS: only the app bundle, never PATH.
 pub fn stm32cubeprogrammer_lookup() -> Vec<super::ToolCandidate> {
     use super::ToolCandidate::{File, OnPath};

@@ -259,3 +259,20 @@ CodeRabbit がレビューしないため、#8 から順にセルフレビュー
 
 §1〜§6 の `resolve_static` / `ResolutionSource` についての記述は、当時の記録として残す。
 
+
+## 11. Renesas で確かめた土台の効き（2026-12-10）
+
+3 社目として Renesas のプロファイル（`soc/renesas`、`hal_renesas`）を足した（#41）。
+
+**そのまま効いたもの**: ツリーからのボード解決、twister からのアーキテクチャ、`Arch::modules()` の CMSIS、doctor の jlink の確認。
+プロファイルに SoC を並べる必要はなかった（RA は単一コア）。RZ の単一クラスタは自動で補われ、R-Car などの複数クラスタは名前で指定する。
+
+**足りなかったもの**
+
+1. **リビジョン付きのボード**（#41 で対応）: `rsk_rx130` の twister ファイルは `identifier: rsk_rx130@512kb` で、
+   アーキテクチャが引けなかった。照合のときにリビジョンを無視するようにした。
+2. **`rfp` ランナー**: doctor に PATH の `rfp-cli` の確認を足した。
+3. **blobs**: `hal_renesas` の blob は SmartBond 用だけだが、RA でも sync のたびに同意を聞かれる。
+
+**実機**: FPB-RA6E2（J-Link OB に仮想 COM ポートあり）と FPB-RA4E1（なし、RTT）で、init → sync → build → doctor → flash → 起動まで確認した。
+J-Link Software はユーザーが `brew install --cask segger-jlink` で入れた（sudo が要る）。

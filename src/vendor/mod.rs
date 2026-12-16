@@ -6,10 +6,15 @@
 
 mod espressif;
 mod raspberrypi;
+mod renesas;
 
 use crate::board::Arch;
 
-pub const VENDORS: &[&VendorProfile] = &[&espressif::PROFILE, &raspberrypi::PROFILE];
+pub const VENDORS: &[&VendorProfile] = &[
+    &espressif::PROFILE,
+    &raspberrypi::PROFILE,
+    &renesas::PROFILE,
+];
 
 #[derive(PartialEq, Eq)]
 pub struct VendorProfile {
@@ -209,6 +214,7 @@ mod tests {
     fn usb_ids_prefer_listed_order() {
         assert_eq!(usb_name(0x303a, 0x1001), Some("ESP USB-Serial/JTAG"));
         assert_eq!(usb_name(0x303a, 0x0002), Some("Espressif USB"));
+        assert_eq!(usb_name(0x1366, 0x0105), Some("SEGGER J-Link"));
         assert_eq!(usb_name(0x1234, 0x0001), None);
     }
 

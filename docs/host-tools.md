@@ -53,7 +53,44 @@ uv や Zephyr SDK と同じく `~/.zem/tools` に取得して管理できる。
 | SEGGER J-Link | ダウンロード時に利用規約への同意が要り、無断の再配布は禁止。zem が代わりに同意して取得するのは筋が悪い。Windows では USB ドライバも入る |
 | STM32CubeProgrammer | ST のサイトでライセンス同意と登録（ログインまたはメールアドレス）が要る（要再確認）。インストーラがドライバも入れる |
 | NXP LinkServer | アカウントとライセンス同意が要る |
+| Renesas Flash Programmer（`rfp-cli`） | Renesas のサイトでログインとライセンス同意が要る |
 | nrfutil（Nordic） | 無料で直接ダウンロードできるが、独自ライセンスで再配布の条件がはっきりしない。また `nrfutil device` は内部で J-Link を使うので、§2 に移しても J-Link は利用者が入れる必要がある（要再確認） |
+
+### SEGGER J-Link の入れ方（Renesas RA など）
+
+Renesas の FPB・EK ボードはオンボードの J-Link OB で書き込むので、`jlink` ランナー（既定）に J-Link Software が要る。
+FPB-RA6E2 で確かめた手順（2026-12-10）:
+
+| OS | 入れ方 | 注意 |
+|---|---|---|
+| macOS | `brew install --cask segger-jlink`、または SEGGER の `.pkg` | cask の中身は `.pkg` で、`sudo` のパスワードを聞かれる。端末なしでは入らない（Claude のような非対話の実行では失敗する）。`JLinkExe` は `/usr/local/bin` に入る |
+| Windows | SEGGER のインストーラ | USB ドライバも入る（管理者権限）。ランナーはレジストリの `InstallPath` から探す |
+| Linux | SEGGER の `.deb` / `.rpm` | udev ルールが入る（root）。`JLinkExe` が PATH に入る |
+| Linux | SEGGER の `.tgz` | 展開するだけでは何も設定されない。同梱の `99-jlink.rules` を `/etc/udev/rules.d/` にコピーして udev のルールを読み直し（`sudo udevadm control -R`）、展開したディレクトリを PATH に足す |
+
+FPB-RA4E1 の J-Link OB（`1366:0101`）には仮想 COM ポートがなく、コンソールは RTT で読む（README の Supported boards）。
+
+入れた直後の最初の `west flash` では、J-Link OB のファームウェアが更新されて USB がつなぎ直され、開いていたシリアルポートが切れた（書き込み自体は成功）。開き直せばよい。
+
+いずれも SEGGER の利用規約への同意が要るので、zem は入れない（§3 の表）。`zem doctor` の Flash の項目が `JLinkExe` の有無を示す。
+
+今後の候補（要望が出てから）:
+
+- doctor の案内に OS ごとの入れ方（macOS の `brew install --cask segger-jlink` など）を足す。
+- 実機検証用の VM（Windows・Linux）にも J-Link を入れ、USB パススルーで FPB-RA6E2 を確かめる。
+- J-Link を使わない書き込み: Zephyr v4.2 には Renesas Flash Programmer の `rfp` ランナー（`rfp-cli`、ブートモードのシリアルポート経由）があり、
+  既定にしているのは `xiao_ra4m1` だけ。ランナーの探し方は v4.3.0 で変わった。v4.2 までは PATH の `rfp-cli` だけ。v4.3 以降の Windows は、レジストリ
+  `HKLM\SOFTWARE\Classes\rpjfile\shell\Open\command` が指す RFP のフォルダの `rfp-cli.exe`（キーがなければ PATH）。
+  doctor はビルドの `version.h` から Zephyr のバージョンを読み、同じ探し方をする（Windows のインストーラは PATH に足さない）。
+  FPB・EK ボードの既定は `jlink`（`ek_ra2a1`・`ek_ra2l1` は pyocd・openocd も挙げる）。
+- FPB-RA4E1・FPB-RA6E2 の RTT（2026-12-10、Zephyr v4.2.0、J-Link 10.12、macOS）で分かった 2 点。zem ではなく Zephyr と J-Link の問題なので、README に回避策を書くだけにした。
+  1. `west rtt` が端末からでも `[Errno 22] Invalid argument` で止まる。jlink ランナーが RTT のポートが開くのを待つとき、`connect()` に失敗したソケットで
+     `connect()` をやり直しており、macOS（BSD）ではそれが EINVAL になる。upstream は v4.4.0 で直した（失敗のたびにソケットを作り直す）。v4.3.0 までは未修正。
+  2. J-Link が R7FA4E10D・R7FA6E2BB の RTT の制御ブロックを自動では見つけない（JLinkRTTLogger も同じ）。J-Link スクリプトの
+     `SetRTTSearchRanges` で探す範囲（SRAM の先頭、`0x20000000`）を渡すと見つかる。範囲 `0x8000` を両方で確かめた（RA6E2 では SRAM 全体の `0xA000` も）。
+     制御ブロックはどちらも SRAM の先頭近く（hello world で `0x20000410`）にある。`west rtt` の `--tool-opt` は GDB サーバーに渡るので、`-scriptfile` で渡せる。
+  - macOS で v4.4.0 未満のときは、`JLinkGDBServerCL ... -scriptfile` を自分で起動して `nc localhost 19021` で読めることを確かめた。
+    v4.4.0 での `zem west rtt --tool-opt=...` は未確認（zem が確かめているのは v4.2.0 だけ）。
 
 ### ツールに関係なく OS 側で要るもの
 
@@ -85,6 +122,7 @@ uv や Zephyr SDK と同じく `~/.zem/tools` に取得して管理できる。
 | openocd、blackmagicprobe | CMake が見つけて `runners.yaml` の `config.openocd` / `config.gdb` に書いたパス。PATH は見ない |
 | jlink | Windows: レジストリ `HKCU\Software\SEGGER\J-Link` の `InstallPath`、次に PATH の `JLink.exe`。ほかの OS: PATH の `JLinkExe` だけ |
 | stm32cubeprogrammer | Linux: PATH、次に `~/STMicroelectronics/...`。macOS: アプリ内の決まったパスだけ。Windows: PATH、`%PROGRAMFILES(X86)%`、`%PROGRAMW6432%` |
+| rfp | Zephyr v4.3 以降の Windows: レジストリ `HKLM\SOFTWARE\Classes\rpjfile\shell\Open\command` の RFP のフォルダの `rfp-cli.exe`、キーがなければ PATH。それ以外: PATH の `rfp-cli` |
 | pyocd、probe-rs、nrfutil、nrfjprog、linkserver、dfu-util | PATH |
 
 ビルドの `CMakeCache.txt` のボード（`CACHED_BOARD`）が今のボードと違うとき、またはキャッシュがないときは、古いビルドとして一覧を出さない。

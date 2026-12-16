@@ -162,6 +162,18 @@ fn builds_hello_world_isolated_from_host_setup() {
     assert!(config.contains("CONFIG_ZEPHYR_HAL_RPI_PICO_MODULE=y"));
     assert!(config.contains("CONFIG_ZEPHYR_CMSIS_6_MODULE=y"));
     assert!(build.join("zephyr/zephyr.uf2").is_file());
+
+    // A third vendor: Renesas RA, also Cortex-M, with hal_renesas.
+    let ra = env.project(&["--board", "fpb_ra6e2"]);
+    env.sync(ra.path());
+    env.zem(ra.path())
+        .args(["west", "build"])
+        .assert()
+        .success();
+    let build = ra.path().join("build");
+    let config = fs::read_to_string(build.join("zephyr/.config")).unwrap();
+    assert!(config.contains("CONFIG_ZEPHYR_HAL_RENESAS_MODULE=y"));
+    assert!(build.join("zephyr/zephyr.hex").is_file());
 }
 
 fn read_json(path: &Path) -> Value {
