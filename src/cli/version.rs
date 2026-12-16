@@ -11,6 +11,7 @@ use crate::error::{Result, ZemError};
 use crate::home::ZemHome;
 use crate::platform;
 use crate::project;
+use crate::version::env::{self as version_env, InstallOutcome};
 use crate::version::{self, Found, VERSION_ENV, VERSION_FILE, ZephyrVersion, tags};
 
 #[derive(Debug, Args)]
@@ -22,6 +23,30 @@ pub struct UseArgs {
     /// Set the default for folders without .zephyr-version (ZEM_HOME/version)
     #[arg(long)]
     pub global: bool,
+
+    /// Stream the output of the tools an install runs
+    #[arg(short, long)]
+    pub verbose: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct InstallArgs {
+    /// The version to install, as `zem use` takes it; defaults to the one used here
+    pub version: Option<String>,
+
+    /// Stream the output of the tools zem runs
+    #[arg(short, long)]
+    pub verbose: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct UninstallArgs {
+    /// The exact installed version (as `zem list --installed` shows it)
+    pub version: String,
+
+    /// Remove it even if the global default still uses it
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Debug, Args)]
@@ -121,6 +146,13 @@ pub fn use_version(ctx: &Context, args: UseArgs) -> Result<ExitCode> {
             names.join(" and ")
         ));
     }
+    install(&home, &version, args.verbose).inspect_err(|_| {
+        eprintln!(
+            "{} {version} is pinned in {} but not installed; `zem install` retries",
+            style("note:").bold(),
+            path.display()
+        );
+    })?;
     if args.global
         && let Ok(Some(current)) = version::resolve(&ctx.cwd, &home)
         && current.source != version::Source::Global(path.clone())
@@ -138,7 +170,7 @@ pub fn current(ctx: &Context, _args: CurrentArgs) -> Result<ExitCode> {
     let resolved = version::require(&ctx.cwd, &home)?;
     println!("{} ({})", resolved.version, resolved.source);
     if !version::is_installed(&home, &resolved.version) {
-        eprintln!("{} is not installed", resolved.version);
+        eprintln!("{} is not installed; run `zem install`", resolved.version);
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -196,5 +228,58 @@ pub fn list(ctx: &Context, args: ListArgs) -> Result<ExitCode> {
         };
         println!("{}", line.trim_end());
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn install(home: &ZemHome, version: &ZephyrVersion, verbose: bool) -> Result<()> {
+    if version::is_installed(home, version) {
+        return Ok(());
+    }
+    eprintln!("Installing Zephyr {version}");
+    version_env::install(home, version, verbose)?;
+    println!("{} Zephyr {version} installed", style("✓").green());
+    Ok(())
+}
+
+pub fn install_version(ctx: &Context, args: InstallArgs) -> Result<ExitCode> {
+    let home = ZemHome::resolve()?;
+    let version = match &args.version {
+        Some(spec) => pick(&home, spec)?,
+        None => version::require(&ctx.cwd, &home)?.version,
+    };
+    if version::is_installed(&home, &version) {
+        println!("Zephyr {version} is already installed");
+        return Ok(ExitCode::SUCCESS);
+    }
+    eprintln!("Installing Zephyr {version}");
+    match version_env::install(&home, &version, args.verbose)? {
+        InstallOutcome::AlreadyInstalled => println!("Zephyr {version} is already installed"),
+        InstallOutcome::Installed => println!("{} Zephyr {version} installed", style("✓").green()),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn uninstall_version(_ctx: &Context, args: UninstallArgs) -> Result<ExitCode> {
+    let home = ZemHome::resolve()?;
+    // Never a series or `latest`: what to delete is not guessed.
+    let version =
+        ZephyrVersion::parse(args.version.trim()).ok_or_else(|| ZemError::VersionInvalid {
+            origin: "zem uninstall".to_string(),
+            value: args.version.clone(),
+        })?;
+    if !home.version_dir(&version.to_string()).exists() {
+        return Err(ZemError::VersionNotInstalled {
+            version: version.to_string(),
+        });
+    }
+    let users = version_env::users(&home, &version);
+    if !users.is_empty() && !args.force {
+        return Err(ZemError::VersionInUse {
+            version: version.to_string(),
+            users,
+        });
+    }
+    version_env::uninstall(&home, &version)?;
+    println!("{} Zephyr {version} removed", style("✓").green());
     Ok(ExitCode::SUCCESS)
 }

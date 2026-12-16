@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use console::style;
 
@@ -19,6 +19,7 @@ use crate::manifest::module_yml::{self, ZephyrModule};
 use crate::manifest::{ZEPHYR_PROJECT, override_revisions};
 use crate::platform;
 use crate::process::Runner;
+use crate::progress::Steps;
 use crate::project::{ProjectState, STATE_SCHEMA, StoreRef, TargetState};
 use crate::store::checkout;
 use crate::store::registry::{self, ProjectEntry};
@@ -41,62 +42,6 @@ pub struct SyncOptions {
     pub accept_blobs: Accept,
     /// Whether there is a terminal to ask the user about blob licenses.
     pub interactive: bool,
-}
-
-struct Steps {
-    total: usize,
-    current: usize,
-    title: String,
-    started: Instant,
-}
-
-impl Steps {
-    fn begin(&mut self, title: &str) {
-        self.current += 1;
-        self.title = title.to_string();
-        self.started = Instant::now();
-        eprintln!(
-            "{} {title}",
-            style(format!("[{}/{}]", self.current, self.total)).dim()
-        );
-    }
-
-    /// One line of a step that reports several (a board each); `done` ends the step.
-    fn item(&self, detail: impl AsRef<str>) {
-        eprintln!("      {} {}", style("✓").green(), detail.as_ref());
-    }
-
-    fn done(&self, detail: impl AsRef<str>) {
-        eprintln!(
-            "      {} {} {}",
-            style("✓").green(),
-            detail.as_ref(),
-            style(format!("({:.1}s)", self.started.elapsed().as_secs_f64())).dim()
-        );
-    }
-
-    fn warn(&self, message: impl AsRef<str>) {
-        eprintln!(
-            "      {} {}",
-            style("warning:").yellow().bold(),
-            message.as_ref()
-        );
-    }
-
-    fn fail(&self) {
-        eprintln!(
-            "      {} {} failed {}\n",
-            style("✗").red().bold(),
-            style(&self.title).red(),
-            style(format!(
-                "(step {}/{}, {:.1}s)",
-                self.current,
-                self.total,
-                self.started.elapsed().as_secs_f64()
-            ))
-            .dim()
-        );
-    }
 }
 
 fn now() -> u64 {
@@ -159,14 +104,9 @@ pub fn run(
     plan: &SyncPlan,
     opts: &SyncOptions,
 ) -> Result<ProjectState> {
-    let mut steps = Steps {
-        total: 8,
-        current: 0,
-        title: String::new(),
-        started: Instant::now(),
-    };
+    let mut steps = Steps::new(8);
     let result = run_steps(loaded, home, plan, opts, &mut steps);
-    if result.is_err() && steps.current > 0 {
+    if result.is_err() && steps.started() {
         steps.fail();
     }
     result

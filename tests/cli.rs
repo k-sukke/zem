@@ -1020,6 +1020,9 @@ mod versions {
     fn use_writes_the_exact_version() {
         let sb = Sandbox::new();
         seed(&sb);
+        for v in ["v4.2.1", "v4.3.0-rc1", SHA] {
+            mark_installed(&sb, v);
+        }
         sb.zem().args(["use", "4.2"]).assert().success();
         assert_eq!(version_file(sb.path()), "v4.2.1\n");
         sb.zem().args(["use", "latest"]).assert().success();
@@ -1065,6 +1068,8 @@ mod versions {
     fn use_from_a_subfolder_updates_the_projects_file() {
         let sb = Sandbox::new();
         seed(&sb);
+        mark_installed(&sb, "v4.1.0");
+        mark_installed(&sb, "v4.2.0");
         sb.zem().args(["use", "v4.1.0"]).assert().success();
         let sub = sb.path().join("src");
         fs::create_dir_all(&sub).unwrap();
@@ -1088,6 +1093,7 @@ mod versions {
             .stderr(predicate::str::contains("no Zephyr version is set"))
             .stderr(predicate::str::contains("zem use"));
 
+        mark_installed(&sb, "v4.0.0");
         sb.zem()
             .args(["use", "--global", "v4.0.0"])
             .assert()
@@ -1096,16 +1102,19 @@ mod versions {
             fs::read_to_string(sb.zem_home.path().join("version")).unwrap(),
             "v4.0.0\n"
         );
+        fs::remove_dir_all(sb.zem_home.path().join("versions/v4.0.0")).unwrap();
         sb.zem()
             .arg("current")
             .assert()
             .success()
             .stdout(predicate::str::starts_with("v4.0.0 ("))
             .stdout(predicate::str::contains("version)"))
-            .stderr(predicate::str::contains("v4.0.0 is not installed"));
+            .stderr(predicate::str::contains(
+                "v4.0.0 is not installed; run `zem install`",
+            ));
 
-        sb.zem().args(["use", "v4.2.0"]).assert().success();
         mark_installed(&sb, "v4.2.0");
+        sb.zem().args(["use", "v4.2.0"]).assert().success();
         sb.zem()
             .arg("current")
             .assert()
@@ -1143,6 +1152,7 @@ mod versions {
     fn zem_05_projects_are_refused_with_directions() {
         let sb = Sandbox::new();
         seed(&sb);
+        mark_installed(&sb, "v4.2.0");
         fs::write(sb.path().join("zem.toml"), "").unwrap();
         sb.zem()
             .arg("current")
@@ -1184,5 +1194,72 @@ mod versions {
         assert_eq!(stdout.lines().collect::<Vec<_>>().len(), 2, "{stdout}");
         assert!(stdout.starts_with("* v4.1.0"), "{stdout}");
         assert!(stdout.contains(SHA), "{stdout}");
+    }
+
+    #[test]
+    fn install_of_an_installed_version_does_nothing() {
+        let sb = Sandbox::new();
+        seed(&sb);
+        mark_installed(&sb, "v4.2.1");
+        sb.zem()
+            .args(["install", "4.2"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("v4.2.1 is already installed"));
+        fs::write(sb.path().join(".zephyr-version"), "v4.2.1\n").unwrap();
+        sb.zem()
+            .arg("install")
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("v4.2.1 is already installed"));
+    }
+
+    #[test]
+    fn install_without_a_version_needs_one_set() {
+        let sb = Sandbox::new();
+        sb.zem()
+            .arg("install")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("no Zephyr version is set"));
+    }
+
+    #[test]
+    fn uninstall_keeps_what_the_global_default_uses() {
+        let sb = Sandbox::new();
+        mark_installed(&sb, "v4.2.0");
+        let dir = sb.zem_home.path().join("versions/v4.2.0");
+        fs::write(sb.zem_home.path().join("version"), "v4.2.0\n").unwrap();
+        sb.zem()
+            .args(["uninstall", "v4.2.0"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("still used by"))
+            .stderr(predicate::str::contains("global default"));
+        assert!(dir.is_dir());
+        sb.zem()
+            .args(["uninstall", "--force", "v4.2.0"])
+            .assert()
+            .success();
+        assert!(!dir.exists());
+        sb.zem()
+            .args(["uninstall", "v4.2.0"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("v4.2.0 is not installed"));
+    }
+
+    #[test]
+    fn uninstall_takes_only_exact_versions() {
+        let sb = Sandbox::new();
+        mark_installed(&sb, "v4.2.0");
+        for spec in ["4.2", "latest", "4.2.0"] {
+            sb.zem()
+                .args(["uninstall", spec])
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("is not a Zephyr version"));
+        }
+        assert!(sb.zem_home.path().join("versions/v4.2.0").is_dir());
     }
 }

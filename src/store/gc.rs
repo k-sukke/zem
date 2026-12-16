@@ -145,7 +145,41 @@ fn references(home: &ZemHome, registry: &Registry) -> (References, Vec<PathBuf>,
         }
         live.push(root);
     }
+    // Installed Zephyr versions keep their SDK and toolchains.
+    for (vdir, state) in crate::version::env::installed_states(home) {
+        refs.sdks
+            .entry(state.sdk_version.clone())
+            .or_default()
+            .push(vdir.dir.clone());
+        for tc in &state.toolchains {
+            refs.toolchains
+                .entry((state.sdk_version.clone(), tc.clone()))
+                .or_default()
+                .push(vdir.dir.clone());
+        }
+    }
     (refs, live, stale)
+}
+
+/// Locks every version directory that has one free; `false` when one is busy or its state
+/// cannot be read (its SDK and toolchains are then unknown).
+fn lock_versions(home: &ZemHome) -> Result<(Vec<FileLock>, bool)> {
+    let mut guards = Vec::new();
+    let mut settled = true;
+    for (name, _) in subdirs(&home.versions_dir()) {
+        let Some(version) = crate::version::ZephyrVersion::parse(&name) else {
+            continue;
+        };
+        match super::try_lock(home, &crate::version::env::lock_name(&version))? {
+            Some(guard) => guards.push(guard),
+            None => settled = false,
+        }
+        let vdir = crate::version::env::VersionDir::new(home, &version);
+        if vdir.read_state().is_err() {
+            settled = false;
+        }
+    }
+    Ok((guards, settled))
 }
 
 fn subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
@@ -398,6 +432,10 @@ impl GcReport {
 pub fn collect(home: &ZemHome, dry_run: bool) -> Result<GcReport> {
     // Held throughout, so no sync can register a new reference while we decide.
     let _registry_lock = super::lock(home, "registry")?;
+    // Installs and `zem board add` hold their version's lock from fetching an SDK or a
+    // toolchain until recording it, so holding every version lock keeps those references
+    // stable. If one is busy (or a state is unreadable), SDKs and toolchains stay this time.
+    let (_version_locks, versions_settled) = lock_versions(home)?;
     let mut registry = registry::load(home)?;
     let (refs, _, stale) = references(home, &registry);
     if !dry_run && !stale.is_empty() {
@@ -423,6 +461,10 @@ pub fn collect(home: &ZemHome, dry_run: bool) -> Result<GcReport> {
                 .path
                 .parent()
                 .is_some_and(|p| removed_sdks.contains(p));
+        if !versions_settled && matches!(store.kind, Kind::Sdk | Kind::Toolchain) {
+            report.busy.push(store);
+            continue;
+        }
         if store.kind == Kind::Sdk {
             store.size = fsutil::dir_size(&store.path);
         } else if inside_removed_sdk {
@@ -638,6 +680,34 @@ mod tests {
         assert_eq!(subdirs(&f.home.trash_dir()), []);
         assert_eq!(registry::load(&f.home).unwrap().projects.len(), 1);
         assert!(collect(&f.home, false).unwrap().removed.is_empty());
+    }
+
+    #[test]
+    fn installed_versions_keep_their_sdk() {
+        use crate::version::ZephyrVersion;
+        use crate::version::env::{STATE_SCHEMA as VERSION_SCHEMA, VersionDir, VersionState};
+        let f = fixture();
+        let vdir = VersionDir::new(&f.home, &ZephyrVersion::parse("v4.2.0").unwrap());
+        fs::create_dir_all(&vdir.dir).unwrap();
+        vdir.write_state(&VersionState {
+            schema: VERSION_SCHEMA,
+            version: "v4.2.0".into(),
+            zephyr_commit: "c".into(),
+            sdk_version: "0.16.8".into(),
+            python: "3.12".into(),
+            hals: vec![],
+            toolchains: vec![],
+            blobs: vec![],
+            freeze: vec![],
+            complete: true,
+        })
+        .unwrap();
+        let removed = collect(&f.home, true).unwrap().removed;
+        assert!(
+            !names(&removed).contains(&"0.16.8"),
+            "{:?}",
+            names(&removed)
+        );
     }
 
     #[test]

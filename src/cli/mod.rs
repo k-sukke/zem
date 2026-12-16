@@ -51,6 +51,10 @@ pub enum Command {
     Current(version::CurrentArgs),
     /// List Zephyr releases
     List(version::ListArgs),
+    /// Install a Zephyr version: workspace, Python environment and SDK
+    Install(version::InstallArgs),
+    /// Remove an installed Zephyr version
+    Uninstall(version::UninstallArgs),
 }
 
 pub struct Context {
@@ -77,5 +81,7 @@ pub fn run() -> Result<ExitCode> {
         Command::Use(args) => version::use_version(&ctx, args),
         Command::Current(args) => version::current(&ctx, args),
         Command::List(args) => version::list(&ctx, args),
+        Command::Install(args) => version::install_version(&ctx, args),
+        Command::Uninstall(args) => version::uninstall_version(&ctx, args),
     }
 }

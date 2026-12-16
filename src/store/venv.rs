@@ -69,7 +69,7 @@ pub fn west_bin(dir: &Path) -> PathBuf {
 }
 
 /// `west manifest --freeze --active-only` needs west 1.4.
-const WEST_REQUIREMENT: &str = "west>=1.4";
+pub const WEST_REQUIREMENT: &str = "west>=1.4";
 
 fn west_key(python: &str) -> WestVenvKey {
     WestVenvKey::new(python.trim(), &[WEST_REQUIREMENT.to_string()])
@@ -92,7 +92,7 @@ pub struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    fn create(&self, python: &str, dir: &Path) -> Result<()> {
+    pub fn create(&self, python: &str, dir: &Path) -> Result<()> {
         let mut cmd = self.env.command(self.uv);
         cmd.arg("venv").arg(dir).args([
             "--python",
@@ -104,7 +104,7 @@ impl Builder<'_> {
         self.runner.run(&mut cmd)
     }
 
-    fn install(
+    pub fn install(
         &self,
         dir: &Path,
         requirements: &[PathBuf],
@@ -124,7 +124,7 @@ impl Builder<'_> {
         self.runner.run(&mut cmd)
     }
 
-    fn freeze(&self, dir: &Path) -> Result<Vec<String>> {
+    pub fn freeze(&self, dir: &Path) -> Result<Vec<String>> {
         let mut cmd = self.env.command(self.uv);
         cmd.args(["pip", "freeze", "--python"])
             .arg(platform::venv_python(dir));
