@@ -32,6 +32,8 @@ pub struct TagList {
     pub releases: Vec<Release>,
     /// Set when the list is an outdated cache because the remote could not be read.
     pub stale: Option<String>,
+    /// The list came from the cache rather than the remote just now.
+    pub cached: bool,
 }
 
 fn now() -> u64 {
@@ -85,14 +87,34 @@ fn releases_of(cache: &Cache) -> Vec<Release> {
 /// Zephyr's releases, from the cache when it is less than a day old. When the remote cannot
 /// be read, an older cache is used (with `stale` set); without one this is an error.
 pub fn load(home: &ZemHome) -> Result<TagList> {
+    load_with(home, false, fetch)
+}
+
+/// Like [`load`], but always asks the remote first (a fresh cache may miss a tag made today).
+pub fn refresh(home: &ZemHome) -> Result<TagList> {
+    load_with(home, true, fetch)
+}
+
+/// A cache from the future (a clock that was ahead) counts as outdated.
+fn is_fresh(cache: &Cache, now: u64) -> bool {
+    cache.fetched_at <= now && now - cache.fetched_at < MAX_AGE.as_secs()
+}
+
+fn load_with(
+    home: &ZemHome,
+    force: bool,
+    fetch: impl Fn(&str) -> Result<Vec<Release>>,
+) -> Result<TagList> {
     let url = normalize_git_url(&zephyr_url());
     let cached = read_cache(home, &url);
-    if let Some(cache) = &cached
-        && now().saturating_sub(cache.fetched_at) < MAX_AGE.as_secs()
+    if !force
+        && let Some(cache) = &cached
+        && is_fresh(cache, now())
     {
         return Ok(TagList {
             releases: releases_of(cache),
             stale: None,
+            cached: true,
         });
     }
     match fetch(&url) {
@@ -108,6 +130,7 @@ pub fn load(home: &ZemHome) -> Result<TagList> {
             Ok(TagList {
                 releases,
                 stale: None,
+                cached: false,
             })
         }
         Err(err) => match cached {
@@ -118,6 +141,7 @@ pub fn load(home: &ZemHome) -> Result<TagList> {
                     stale: Some(format!(
                         "could not refresh Zephyr's release list; showing the one from {days} day(s) ago"
                     )),
+                    cached: true,
                 })
             }
             None => Err(ZemError::ReleaseListUnavailable {
@@ -162,18 +186,23 @@ impl Spec {
             return Ok(Spec::Exact(ZephyrVersion::Release(release)));
         }
         let parts: Vec<&str> = tag[1..].split('.').collect();
-        let num = |p: &str| super::number(p).ok_or_else(invalid);
-        match parts.as_slice() {
-            [major] => Ok(Spec::Series {
-                major: num(major)?,
-                minor: None,
-            }),
-            [major, minor] => Ok(Spec::Series {
-                major: num(major)?,
-                minor: Some(num(minor)?),
-            }),
-            _ => Err(invalid()),
+        // Like tags, no leading zeros (`04.2` is not `4.2`).
+        let num = |p: &str| {
+            super::number(p)
+                .filter(|_| p == "0" || !p.starts_with('0'))
+                .ok_or_else(invalid)
+        };
+        let (major, minor) = match parts.as_slice() {
+            [major] => (num(major)?, None),
+            [major, minor] => (num(major)?, Some(num(minor)?)),
+            _ => return Err(invalid()),
+        };
+        if major < super::MIN_ZEPHYR_MAJOR {
+            return Err(ZemError::VersionTooOld {
+                version: Spec::Series { major, minor }.to_string(),
+            });
         }
+        Ok(Spec::Series { major, minor })
     }
 
     /// The exact version, if it can be known without the release list.
@@ -250,6 +279,74 @@ mod tests {
             .map(ToString::to_string)
             .collect();
         assert_eq!(names, ["v4.2.0", "v4.2.0-rc1", "v4.1.0"]);
+    }
+
+    fn seed(home: &ZemHome, fetched_at: u64, tags: &[&str]) {
+        let cache = Cache {
+            schema: CACHE_SCHEMA,
+            url: normalize_git_url(&zephyr_url()),
+            fetched_at,
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+        };
+        fsutil::write_json(&home.zephyr_tags_cache_path(), &cache).unwrap();
+    }
+
+    fn offline(_: &str) -> Result<Vec<Release>> {
+        Err(ZemError::CommandNotFound("git".into()))
+    }
+
+    #[test]
+    fn cache_freshness_refresh_and_offline_fallbacks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = ZemHome::new(tmp.path().to_path_buf());
+        let online = |_: &str| Ok(releases(&["v4.3.0", "v4.2.0"]));
+
+        // No cache and no network.
+        assert!(matches!(
+            load_with(&home, false, offline),
+            Err(ZemError::ReleaseListUnavailable { .. })
+        ));
+        // A fresh cache is used without asking the remote...
+        seed(&home, now(), &["v4.2.0"]);
+        let list = load_with(&home, false, |_: &str| panic!("fetched")).unwrap();
+        assert!(list.cached && list.stale.is_none());
+        // ...unless forced, which also rewrites it.
+        let list = load_with(&home, true, online).unwrap();
+        assert!(!list.cached && list.releases.len() == 2);
+        assert_eq!(
+            read_cache(&home, &normalize_git_url(&zephyr_url()))
+                .unwrap()
+                .tags
+                .len(),
+            2
+        );
+        // An old cache is refreshed, and used with a warning when that fails.
+        seed(&home, 0, &["v4.2.0"]);
+        let list = load_with(&home, false, offline).unwrap();
+        assert!(list.stale.is_some());
+        assert_eq!(list.releases.len(), 1);
+        // A cache from the future is not fresh.
+        seed(&home, now() + 3600, &["v4.2.0"]);
+        assert!(!load_with(&home, false, online).unwrap().cached);
+    }
+
+    #[test]
+    fn series_are_checked_like_tags() {
+        assert!(matches!(
+            Spec::parse("3.7"),
+            Err(ZemError::VersionTooOld { .. })
+        ));
+        assert!(matches!(
+            Spec::parse("04.2"),
+            Err(ZemError::VersionSpecInvalid { .. })
+        ));
+        assert!(matches!(
+            Spec::parse("4.0"),
+            Ok(Spec::Series {
+                major: 4,
+                minor: Some(0)
+            })
+        ));
     }
 
     #[test]
