@@ -10,7 +10,7 @@
 | 0 | 設計メモ | `claude/version-mode-design`（#42 `claude/sdk-1x` の上） | #43 |
 | 1 | `.zephyr-version`、`zem use` / `current` / `list` | `claude/version-mode-1`（段階 0 の上） | #44 |
 | 2 | `zem install` / `uninstall` | `claude/version-mode-2`（段階 1 の上） | #45 |
-| 3 | `zem board add` / `list` | `claude/version-mode-3`（段階 2 の上） | PR 作成 |
+| 3 | `zem board add` / `list` | `claude/version-mode-3`（段階 2 の上） | #46 |
 | 4 | プロジェクトのデータの移動、`Session`、`zem west` の不足検出 | | 未着手 |
 | 5 | 旧方式の削除、`init`、gc / doctor、README、0.6.0 | | 未着手 |
 
