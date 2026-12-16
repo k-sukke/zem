@@ -96,7 +96,7 @@ fn add(ctx: &Context, args: AddArgs) -> Result<ExitCode> {
     let targets = args
         .boards
         .iter()
-        .map(|b| installed.resolve(b, Some(&resolved.root)))
+        .map(|b| installed.resolve(b, resolved.project_root()))
         .collect::<Result<Vec<_>>>()?;
 
     let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
@@ -140,7 +140,7 @@ fn list(ctx: &Context, args: ListArgs) -> Result<ExitCode> {
     let rows = boards::list(
         &home,
         &installed,
-        Some(&resolved.root),
+        resolved.project_root(),
         args.filter.as_deref(),
     )?;
     let rows: Vec<_> = rows

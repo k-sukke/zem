@@ -54,10 +54,14 @@ impl Installed {
         })
     }
 
+    /// Under the version lock: the version may have been changed, or removed, meanwhile.
     fn reload(&mut self) -> Result<()> {
-        if let Some(state) = self.vdir.read_state()? {
-            self.state = state;
-        }
+        self.state = self
+            .vdir
+            .read_state()?
+            .ok_or_else(|| ZemError::VersionNotInstalled {
+                version: self.vdir.version.to_string(),
+            })?;
         Ok(())
     }
 
@@ -252,6 +256,12 @@ pub fn add(
     };
 
     if !needs.hals.is_empty() {
+        if installed.state.zephyr_commit.is_empty() {
+            return Err(ZemError::CorruptState {
+                path: vdir.state_path(),
+                message: "no zephyr commit is recorded".to_string(),
+            });
+        }
         let mut hals = installed.state.hals.clone();
         hals.extend(needs.hals.iter().cloned());
         fsutil::atomic_write(
@@ -261,9 +271,6 @@ pub fn add(
         // West updates projects that imports bring only all together. Zephyr and the HALs
         // already here are at commits they have, so only the new HALs are fetched.
         store.update()?;
-        for hal in &needs.hals {
-            report(&format!("HAL {hal}"));
-        }
 
         let requirements: Vec<PathBuf> = needs
             .hals
@@ -274,6 +281,7 @@ pub fn add(
             .flat_map(|m| m.pip_requirements)
             .filter(|p| p.is_file())
             .collect();
+        let mut packages_line = None;
         if !requirements.is_empty() {
             let uv = uv::ensure(home)?;
             let builder = Builder {
@@ -283,7 +291,8 @@ pub fn add(
                 runner: &runner,
             };
             let constraints = vdir.dir.join(CONSTRAINTS_FILE);
-            let pins = &installed.state.freeze;
+            // What is there now: packages the user changed by hand stay as they are.
+            let pins = &builder.freeze(&venv_dir)?;
             fsutil::atomic_write(&constraints, format!("{}\n", pins.join("\n")).as_bytes())?;
             builder
                 .install(&venv_dir, &requirements, Some(&constraints), &[])
@@ -298,7 +307,7 @@ pub fn add(
             let freeze = builder.freeze(&venv_dir)?;
             added.packages = freeze.iter().filter(|p| !pins.contains(p)).count();
             installed.state.freeze = freeze;
-            report(&format!(
+            packages_line = Some(format!(
                 "Python packages for {} ({} new)",
                 needs.hals.join(", "),
                 added.packages
@@ -306,6 +315,12 @@ pub fn add(
         }
         installed.state.hals = hals;
         vdir.write_state(&installed.state)?;
+        for hal in &needs.hals {
+            report(&format!("HAL {hal}"));
+        }
+        if let Some(line) = packages_line {
+            report(&line);
+        }
         added.hals = needs.hals.clone();
     }
 
@@ -338,7 +353,9 @@ pub fn add(
             .iter()
             .map(|c| c.module.as_str())
             .collect();
-        store.ensure_blobs(&modules, false)?;
+        // The candidates are the modules whose blob files are missing: fetch them even if
+        // the workspace's marker says they were fetched once.
+        store.ensure_blobs(&modules, true)?;
         for c in &decision.accepted {
             report(&format!("blobs of {}", c.project));
             if !installed.state.blobs.contains(&c.module) {

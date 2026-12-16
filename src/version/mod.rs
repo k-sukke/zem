@@ -292,6 +292,17 @@ pub struct Resolved {
     pub root: PathBuf,
 }
 
+impl Resolved {
+    /// The root when it is a project (has `.zephyr-version`), so its `boards/` count. A folder
+    /// on the global default may be anything, a clone of Zephyr included.
+    pub fn project_root(&self) -> Option<&Path> {
+        self.root
+            .join(VERSION_FILE)
+            .is_file()
+            .then_some(self.root.as_path())
+    }
+}
+
 /// `ZEM_ZEPHYR_VERSION` when set and not empty.
 pub fn env_value() -> Option<String> {
     std::env::var(VERSION_ENV)
