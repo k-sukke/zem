@@ -56,7 +56,13 @@ fn pick(home: &ZemHome, spec: &str) -> Result<ZephyrVersion> {
     if let Some(stale) = &list.stale {
         warn(stale);
     }
-    spec.pick(&list.releases)
+    match spec.pick(&list.releases) {
+        // The cached list may predate a release made today.
+        Err(ZemError::VersionUnknown { .. }) if list.cached && list.stale.is_none() => {
+            spec.pick(&tags::refresh(home)?.releases)
+        }
+        picked => picked,
+    }
 }
 
 /// Where `zem use` writes: the nearest existing `.zephyr-version` (or zem 0.5 project root),
@@ -84,6 +90,16 @@ pub fn use_version(ctx: &Context, args: UseArgs) -> Result<ExitCode> {
     let version = pick(&home, &args.version)?;
     version::write_file(&path, &version)?;
     println!("{} {version} → {}", style("✓").green(), path.display());
+    if !args.global
+        && let Ok(cwd) = platform::canonicalize(&ctx.cwd)
+        && path.parent() != Some(cwd.as_path())
+    {
+        println!(
+            "  {} applies to every folder under {}; run `zem use` in a folder with its own {VERSION_FILE} to pin only that one",
+            VERSION_FILE,
+            path.parent().unwrap_or(Path::new(".")).display()
+        );
+    }
 
     if let Some(value) = version::env_value() {
         warn(format!(
@@ -151,6 +167,15 @@ pub fn list(ctx: &Context, args: ListArgs) -> Result<ExitCode> {
     };
     if versions.is_empty() && args.installed {
         eprintln!("no Zephyr version is installed");
+    }
+    // A current release candidate or commit is not in the default list: add it.
+    let mut versions = versions;
+    if !args.installed
+        && let Some(current) = &current
+        && !versions.contains(current)
+    {
+        versions.push(current.clone());
+        versions.sort_by(ZephyrVersion::cmp_newest_first);
     }
     let width = versions
         .iter()

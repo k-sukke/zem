@@ -57,6 +57,13 @@ pub enum ZemError {
     )]
     MissingArgument(&'static str),
 
+    #[error("{} pins a version for everything under the home directory", path.display())]
+    #[diagnostic(
+        code(zem::version::file_in_home),
+        help("delete it and run `zem use --global <version>` to set a default instead")
+    )]
+    VersionFileInHome { path: PathBuf },
+
     #[error("the home directory {} cannot be used as a project root", .0.display())]
     #[diagnostic(
         code(zem::project::is_home),
@@ -334,7 +341,9 @@ pub enum ZemError {
     #[error("could not list Zephyr's releases from {url}")]
     #[diagnostic(
         code(zem::version::release_list),
-        help("check the network connection and that git can reach {url}")
+        help(
+            "check the network connection and that git can reach {url}; until then, only installed versions (`zem list --installed`) and full commit SHAs can be used"
+        )
     )]
     ReleaseListUnavailable {
         url: String,
