@@ -321,6 +321,38 @@ mod installed {
     }
 
     #[test]
+    fn a_fresh_clone_keeps_its_version_through_gc() {
+        // `.zephyr-version` that no zem command has read yet.
+        let sb = Sandbox::new();
+        let dir = setup(&sb);
+        sb.zem()
+            .args(["cache", "gc"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("v4.2.0").not());
+        assert!(dir.is_dir());
+        // From elsewhere, gc still knows the project from that run.
+        let other = tempfile::tempdir().unwrap();
+        sb.zem()
+            .current_dir(other.path())
+            .args(["cache", "gc", "--dry-run"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("would remove version").not());
+
+        // `zem install` in a project records it too.
+        let sb = Sandbox::new();
+        setup(&sb);
+        sb.zem().arg("install").assert().success();
+        sb.zem()
+            .current_dir(other.path())
+            .args(["uninstall", "v4.2.0"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("still used by"));
+    }
+
+    #[test]
     fn run_uses_isolated_environment() {
         let sb = Sandbox::new();
         setup(&sb);

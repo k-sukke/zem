@@ -35,6 +35,14 @@ built. zem 0.5's project mode is gone; there is no migration (see "Upgrading fro
   and toolchains) and that the project's data directory is writable, and reads the board for its flash checks from
   the CMake cache.
 
+### Removed
+
+- `zem sync`, `zem.toml`, `zem.lock` and the project's `west.yml`: forks, private modules and company manifests
+  cannot be used for now.
+- `[env]`: strict isolation, `passthrough` and `set`. Set variables in your own shell; zem still drops the
+  variables of other Zephyr, ESP-IDF and Python setups.
+- `[python].build_tools = "host"` and `[python].requirements`: cmake and ninja come from the version's venv.
+
 ### Added
 
 - `zem list [--all | --installed]`: Zephyr's releases from `git ls-remote` (cached for a day), the installed ones

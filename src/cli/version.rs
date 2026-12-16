@@ -44,7 +44,7 @@ pub struct UninstallArgs {
     /// The exact installed version (as `zem list --installed` shows it)
     pub version: String,
 
-    /// Remove it even if the global default still uses it
+    /// Remove it even if a project or the global default still uses it
     #[arg(long)]
     pub force: bool,
 }
@@ -251,7 +251,14 @@ pub fn install_version(ctx: &Context, args: InstallArgs) -> Result<ExitCode> {
     let home = ZemHome::resolve()?;
     let version = match &args.version {
         Some(spec) => pick(&home, spec)?,
-        None => version::require(&ctx.cwd, &home)?.version,
+        None => {
+            let resolved = version::require(&ctx.cwd, &home)?;
+            // So gc and uninstall know the project uses it before it ever runs west.
+            if let Some(root) = resolved.project_root() {
+                let _ = crate::store::uses::record(&home, root, &resolved.version.to_string());
+            }
+            resolved.version
+        }
     };
     if version::is_installed(&home, &version) {
         println!("Zephyr {version} is already installed");

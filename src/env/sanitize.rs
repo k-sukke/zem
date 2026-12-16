@@ -16,7 +16,7 @@ pub const DENY_EXACT: &[&str] = &[
 ];
 
 /// Variables that point git at another repository. Set inside git hooks, they would redirect
-/// every git command west runs on the workspace, so zem drops them there (sync, `zem west`).
+/// every git command west runs on the workspace, so zem drops them there (`zem west`, installs).
 /// `zem run`, `zem shell` and activation keep them: a hook may run tools through zem.
 pub const GIT_REPOSITORY_VARS: &[&str] = &[
     "GIT_DIR",

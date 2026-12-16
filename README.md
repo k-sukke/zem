@@ -250,7 +250,19 @@ zem 0.6 does not read `zem.toml`, `zem.lock` or the project's `west.yml`, and `z
 project, zem stops and says so. Pin the Zephyr your west.yml named with `zem use <version>` (for example
 `zem use v4.2.0`), then delete `zem.toml` and `zem.lock`. A west.yml of your own (forks, private modules, a company
 manifest) is not supported; see [Known limitations](#known-limitations). The project's `.zem/` directory and the
-`.zem/` line in `.gitignore` can go too. `zem cache gc` removes what zem 0.5 kept in `~/.zem`.
+`.zem/` line in `.gitignore` can go too.
+
+Some `zem.toml` settings have no replacement:
+
+- `[env]`: there is no strict isolation, and no list of variables to pass or set. Set what you need in your own
+  shell (zem passes everything but the variables listed under [Isolation](#isolation)).
+- `[python].build_tools = "host"`: cmake and ninja always come from the version's venv.
+- `[python].requirements`: install them into the version's venv with `zem run pip install -r <file>`; a reinstall
+  of the version drops them.
+
+`zem cache gc` removes what zem 0.5 kept in `~/.zem` (its workspaces, venvs and checkouts, and SDKs no 0.6 version
+uses), and with them anything edited there by hand. Run `zem cache gc --dry-run` first, and do not run it while a
+zem 0.5 still uses the same `ZEM_HOME`.
 
 ## Commands
 
@@ -266,7 +278,7 @@ manifest) is not supported; see [Known limitations](#known-limitations). The pro
 | `zem west <args...>` | Run west in the project root (`build`, `flash`, `espressif monitor`, ...) |
 | `zem run <cmd...>` | Run any command in the isolated environment |
 | `zem shell` | Isolated subshell |
-| `zem env [--shell bash\|zsh\|fish\|powershell\|cmd\|json] [--path]` | Print shell commands that apply the environment (or the activate script's path) |
+| `zem env [--shell sh\|bash\|zsh\|fish\|powershell\|cmd\|json] [--path]` | Print shell commands that apply the environment (or the activate script's path) |
 | `zem cache list` / `zem cache gc [--dry-run]` | Show `~/.zem` usage and remove what nothing uses |
 | `zem doctor [--fix]` | Check host tools, the version's environment and the board's flash tools (`--fix` prints fix commands; it does not run them) |
 
@@ -276,13 +288,15 @@ Everything zem downloads or generates goes into `~/.zem` (override with the `ZEM
 
 ```
 ~/.zem/
-├── version          # zem use --global
-├── versions/<ver>/  # one per Zephyr version: workspace/ (Zephyr and the HALs fetched so far), venv/, state.json
-├── projects/        # per-project data: west config, activate scripts (one directory per project root)
-├── sdk/             # Zephyr SDKs, shared by versions (only the toolchains your boards need)
-├── tools/           # the pinned uv
-├── python/          # Python interpreters managed by uv
-└── cache/           # downloads, uv / ccache caches, Zephyr's release list
+├── version            # zem use --global
+├── versions/<ver>/    # one per Zephyr version: workspace/ (Zephyr and the HALs fetched so far), venv/, state.json
+├── projects/          # per-project data: west config, activate scripts (one directory per project root)
+├── project-uses.json  # which project used which version, for gc and uninstall
+├── sdk/               # Zephyr SDKs, shared by versions (only the toolchains your boards need)
+├── tools/             # the pinned uv
+├── python/            # Python interpreters managed by uv
+├── cache/             # downloads, uv / ccache caches, Zephyr's release list
+└── locks/, trash/, westconfig  # zem's own bookkeeping
 ```
 
 ```sh
@@ -290,8 +304,9 @@ zem cache list        # sizes, and which projects use each version
 zem cache gc          # remove versions, SDKs and toolchains nothing uses, and the data of deleted projects
 ```
 
-A version is in use while the global default names it or a project zem has seen still has a `.zephyr-version`
-that names it. zem cannot know about a version used only through `ZEM_ZEPHYR_VERSION` in another shell: keep it with
+A version is in use while the global default names it or a project still has a `.zephyr-version` that names it.
+zem knows a project once any zem command that reads its `.zephyr-version` ran there (`init`, `use`, `install`,
+`west`, `board add`, `cache gc`, ...): a project cloned and never used with zem is not known. zem cannot know about a version used only through `ZEM_ZEPHYR_VERSION` in another shell: keep it with
 `zem use --global` or reinstall it later. Deleting `~/.zem` removes everything zem has created.
 
 ## Isolation

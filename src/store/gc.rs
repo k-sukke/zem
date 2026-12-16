@@ -462,7 +462,15 @@ pub fn collect(home: &ZemHome, dry_run: bool) -> Result<GcReport> {
     }
 
     let held: Vec<&str> = version_locks.iter().map(|(n, _)| n.as_str()).collect();
-    for store in scan(home, &recorded).into_iter().filter(|s| !s.in_use()) {
+    let stores = scan(home, &recorded);
+    // A version that appeared after the locks were taken may be recording an SDK right now.
+    let settled = settled
+        && !stores.iter().any(|s| {
+            s.lock
+                .as_deref()
+                .is_some_and(|n| n.starts_with("version-") && !held.contains(&n))
+        });
+    for store in stores.into_iter().filter(|s| !s.in_use()) {
         if !settled && matches!(store.kind, Kind::Sdk | Kind::Toolchain) {
             report.busy.push(store);
             continue;

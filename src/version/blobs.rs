@@ -29,7 +29,7 @@ impl Candidate {
     }
 }
 
-/// What `zem sync --accept-blobs[=MODULE,...]` accepts, without asking.
+/// What `zem board add --accept-blobs[=MODULE,...]` accepts, without asking.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Accept {
     #[default]

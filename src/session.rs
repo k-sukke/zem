@@ -36,9 +36,10 @@ impl Session {
     /// [`Session::load`].
     pub fn prepare(&self) -> Result<()> {
         let session = self;
-        session.write_west_config()?;
+        // The root file first: gc removes data directories that have none.
         let exe = std::env::current_exe().map_err(ZemError::io("zem"))?;
         session.data.prepare(&exe)?;
+        session.write_west_config()?;
         // Only guides cleanup: never fail a command over it.
         let _ = uses::record(
             &session.home,

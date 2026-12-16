@@ -351,18 +351,6 @@ pub fn uninstall(home: &ZemHome, version: &ZephyrVersion) -> Result<()> {
     vdir.discard(home)
 }
 
-/// Every version directory with a complete install, with its state.
-pub fn installed_states(home: &ZemHome) -> Vec<(VersionDir, VersionState)> {
-    super::installed(home)
-        .into_iter()
-        .filter_map(|v| {
-            let vdir = VersionDir::new(home, &v);
-            let state = vdir.read_state().ok().flatten()?;
-            Some((vdir, state))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,7 +371,6 @@ mod tests {
         write(r#"{"schema": 2, "complete": true}"#);
         assert!(vdir.read_state().is_err());
         assert!(super::super::is_installed(&home, &v));
-        assert!(installed_states(&home).is_empty());
         // Unparsable: not installed.
         write("{");
         assert!(!super::super::is_installed(&home, &v));

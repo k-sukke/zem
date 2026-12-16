@@ -77,7 +77,7 @@ pub fn run() -> Result<ExitCode> {
         Command::Env(args) => env::run(&ctx, args),
         Command::Run(args) => exec::run(&ctx, args),
         Command::Shell(args) => exec::shell(&ctx, args),
-        Command::Cache(args) => cache::run(args),
+        Command::Cache(args) => cache::run(&ctx, args),
         Command::Doctor(args) => doctor::run(&ctx, args),
         Command::Use(args) => version::use_version(&ctx, args),
         Command::Current(args) => version::current(&ctx, args),

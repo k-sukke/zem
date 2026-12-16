@@ -167,7 +167,7 @@ impl WorkspaceStore<'_> {
             .ok_or_else(|| ZemError::ManifestInvalid {
                 path: self.manifest_path(),
                 message: format!("the resolved manifest has no project named `{ZEPHYR_PROJECT}`"),
-                help: "list Zephyr in west.yml, or import a manifest that does".to_string(),
+                help: "the version's workspace is damaged: `zem uninstall --force` and `zem install` the version".to_string(),
             })?;
         Ok(WorkspaceState {
             zephyr_base,

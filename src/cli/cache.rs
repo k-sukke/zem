@@ -5,6 +5,10 @@ use console::style;
 
 use crate::error::Result;
 use crate::home::ZemHome;
+use crate::store::uses;
+use crate::version;
+
+use super::Context;
 use crate::store::gc::{self, Store};
 
 #[derive(Debug, Args)]
@@ -26,8 +30,14 @@ pub enum CacheCommand {
     },
 }
 
-pub fn run(args: CacheArgs) -> Result<ExitCode> {
+pub fn run(ctx: &Context, args: CacheArgs) -> Result<ExitCode> {
     let home = ZemHome::resolve()?;
+    // The project gc runs in uses its version, recorded or not (a fresh clone).
+    if let Ok(Some(resolved)) = version::resolve(&ctx.cwd, &home)
+        && let Some(root) = resolved.project_root()
+    {
+        let _ = uses::record(&home, root, &resolved.version.to_string());
+    }
     match args.command {
         CacheCommand::List => list(&home),
         CacheCommand::Gc { dry_run } => collect(&home, dry_run),

@@ -7,10 +7,6 @@ use sha2::{Digest, Sha256};
 
 const HASH_LEN: usize = 8;
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

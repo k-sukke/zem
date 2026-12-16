@@ -190,6 +190,13 @@
   モジュールはまだ取れない」）。
 - e2e（`tests/e2e.rs`、`--ignored`）は `init` → `board add --accept-blobs` → `west build -b` に書き換えた。未実行。
 
+レビュー後の修正: クローンしたばかりで zem がまだ記録していないプロジェクトのバージョンを gc が消していたので、`zem install`
+（引数なし）と `zem cache gc` / `list` も、実行したフォルダのプロジェクトを記録する。記録のルートは正規化する。gc がロックを
+取った後に現れたバージョンがあれば SDK と toolchain を消さない。`Session::prepare` は root ファイルを west-config より先に書く
+（gc が書きかけのデータディレクトリを消さない）。`zem init` のボード一覧（`KnownBoard`）など使われなくなったコードを消した。
+README と CHANGELOG に、`[env]`・`build_tools = "host"`・`[python].requirements` が無くなったこと、0.5 の残りを消す前の
+`--dry-run` を書いた。
+
 ## 未解決事項
 
 設計 §11 の表を参照。ユーザーの判断待ち:

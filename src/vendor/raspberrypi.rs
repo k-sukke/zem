@@ -2,14 +2,13 @@
 //! environment, but not its tool directories: they hold the OpenOCD and picotool that flash
 //! these boards.
 
-use super::{KnownBoard, SocInfo, UsbId, VendorProfile, board, soc};
+use super::{SocInfo, UsbId, VendorProfile, soc};
 use crate::board::Arch;
 
 pub const PROFILE: VendorProfile = VendorProfile {
     id: "raspberrypi",
     soc_dir: "raspberrypi",
     socs: SOCS,
-    boards: BOARDS,
     hal_modules: &["hal_rpi_pico"],
     // The Pico SDK and its VS Code extension (`~/.pico-sdk`) configure their own builds through
     // `PICO_*` variables. Zephyr does not read them; removing them is a precaution.
@@ -34,11 +33,4 @@ const SOCS: &[SocInfo] = &[
     soc("rp2040", Arch::Arm, None, None),
     soc("rp2350a", Arch::Arm, None, Some("m33")),
     soc("rp2350b", Arch::Arm, None, Some("m33")),
-];
-
-/// Must be re-checked against `boards/` of each supported Zephyr release.
-const BOARDS: &[KnownBoard] = &[
-    board("rpi_pico", "Raspberry Pi Pico"),
-    board("rpi_pico2", "Raspberry Pi Pico 2"),
-    board("xiao_rp2040", "Seeed XIAO RP2040"),
 ];
