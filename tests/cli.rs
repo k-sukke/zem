@@ -590,7 +590,7 @@ mod installed {
             .failure()
             .stderr(predicate::str::contains("HAL        hal_espressif"))
             .stderr(predicate::str::contains(
-                "zem board add esp32c3_devkitm --accept-blobs",
+                "run `zem board add esp32c3_devkitm`, then",
             ))
             .stdout(predicate::str::is_empty());
 
@@ -640,15 +640,20 @@ mod installed {
 
         assert!(build().status.success());
         fs::create_dir_all(cache.parent().unwrap()).unwrap();
-        fs::write(&cache, "").unwrap();
+        fs::write(&cache, "BOARD:STRING=esp32c3_devkitm\n").unwrap();
         assert!(build().status.success());
         assert!(cache.exists(), "unchanged settings must keep the build");
 
+        // v4.1.0 lacks the board's HAL: the board is read before the cache goes.
+        install(&sb, "v4.1.0", &[]);
         fs::write(sb.path().join(".zephyr-version"), "v4.1.0\n").unwrap();
         let out = build();
-        assert!(out.status.success(), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stderr}");
         assert!(!cache.exists(), "another Zephyr must force a reconfigure");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("reconfigures"));
+        assert!(stderr.contains("reconfigures"), "{stderr}");
+        assert!(stderr.contains("-b esp32c3_devkitm"), "{stderr}");
+        assert!(stderr.contains("hal_espressif"), "{stderr}");
     }
 
     #[test]
@@ -677,6 +682,25 @@ mod installed {
         // A project that moved on does not hold the version.
         fs::write(sb.path().join(".zephyr-version"), "v4.1.0\n").unwrap();
         sb.zem().args(["uninstall", "v4.2.0"]).assert().success();
+
+        // `zem use` alone records the project.
+        install(&sb, "v4.2.0", &[]);
+        let other = tempfile::tempdir().unwrap();
+        sb.zem()
+            .current_dir(other.path())
+            .args(["use", "v4.2.0"])
+            .assert()
+            .success();
+        sb.zem()
+            .args(["uninstall", "v4.2.0"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                fs::canonicalize(other.path())
+                    .unwrap()
+                    .display()
+                    .to_string(),
+            ));
     }
 
     #[test]

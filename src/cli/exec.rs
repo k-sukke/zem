@@ -76,16 +76,22 @@ pub fn west(ctx: &Context, args: WestArgs) -> Result<ExitCode> {
     {
         return Err(ZemError::WestManaged(command.to_string()));
     }
-    let mut session = open(ctx, "zem west")?;
+    platform::ensure_supported("zem west")?;
+    let mut session = Session::load(&ctx.cwd)?;
     // Only `zem west build` is checked: `zem run` and `zem shell` run whatever the user
-    // types, and the other west commands take no board.
-    if let Some(i) = west_command_index(&args.args).filter(|&i| args.args[i] == "build")
-        && let Some(board) = super::build_board::board_for_build(
-            &args.args[i + 1..],
-            session.root(),
-            &session.build_dir(),
-        )
-    {
+    // types, and the other west commands take no board. The board is read before preparing,
+    // which may drop the CMake cache that names it.
+    let board = west_command_index(&args.args)
+        .filter(|&i| args.args[i] == "build")
+        .and_then(|i| {
+            super::build_board::board_for_build(
+                &args.args[i + 1..],
+                session.root(),
+                &session.build_dir(),
+            )
+        });
+    session.prepare()?;
+    if let Some(board) = board {
         super::provision::ensure_board(&mut session, &board)?;
     }
     let env = session.env().without_git_repository(&[]);

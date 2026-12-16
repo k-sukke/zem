@@ -99,18 +99,26 @@ pub fn board_for_build(args: &[String], root: &Path, build_dir: &Path) -> Option
         .build_dir
         .map(|d| root.join(d))
         .unwrap_or_else(|| build_dir.to_path_buf());
-    cached_board(&dir.join("CMakeCache.txt")).filter(|b| !b.is_empty())
+    // Like west: the cache's board, else `BOARD` from the environment.
+    cached_board(&dir.join("CMakeCache.txt"))
+        .filter(|b| !b.is_empty())
+        .or_else(|| std::env::var("BOARD").ok().filter(|b| !b.is_empty()))
 }
 
 /// The board an existing build directory was configured for; `None` without a cache. A cache
 /// without a `BOARD` entry counts as unknown, which west cannot build either.
 pub fn cached_board(cache: &Path) -> Option<String> {
     let text = std::fs::read_to_string(cache).ok()?;
-    Some(
+    let entry = |key: &str| {
         text.lines()
-            .find_map(|l| l.strip_prefix("BOARD:STRING="))
+            .find_map(|l| l.strip_prefix(key))
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+    };
+    Some(
+        entry("BOARD:STRING=")
+            .or_else(|| entry("CACHED_BOARD:STRING="))
             .unwrap_or_default()
-            .trim()
             .to_string(),
     )
 }

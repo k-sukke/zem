@@ -153,9 +153,10 @@ impl fmt::Display for ZephyrVersion {
     }
 }
 
-/// Releases newest first, then commits.
-impl Ord for ZephyrVersion {
-    fn cmp(&self, other: &Self) -> Ordering {
+impl ZephyrVersion {
+    /// For listing: releases newest first, then commits. Deliberately not `Ord`, whose
+    /// `max()` would then be the oldest release.
+    pub fn cmp_newest_first(&self, other: &Self) -> Ordering {
         match (self, other) {
             (ZephyrVersion::Release(a), ZephyrVersion::Release(b)) => b.cmp(a),
             (ZephyrVersion::Release(_), ZephyrVersion::Commit(_)) => Ordering::Less,
@@ -165,14 +166,10 @@ impl Ord for ZephyrVersion {
     }
 }
 
-impl PartialOrd for ZephyrVersion {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 /// The contents of a version file: one line, surrounding whitespace and blank lines ignored.
+/// A UTF-8 byte order mark (Notepad, PowerShell 5.1's `-Encoding utf8`) is ignored too.
 pub fn parse_file(path: &Path, text: &str) -> Result<ZephyrVersion> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim)
@@ -192,11 +189,20 @@ pub fn parse_file(path: &Path, text: &str) -> Result<ZephyrVersion> {
     }
 }
 
-fn read_file(path: &Path) -> Result<Option<ZephyrVersion>> {
-    match fs::read_to_string(path) {
+/// Reads and parses a version file; `None` when there is none.
+pub fn read_file(path: &Path) -> Result<Option<ZephyrVersion>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(ZemError::io(path)(e)),
+    };
+    match String::from_utf8(bytes) {
         Ok(text) => parse_file(path, &text).map(Some),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(ZemError::io(path)(e)),
+        // PowerShell 5.1's `echo v4.2.0 > .zephyr-version` writes UTF-16.
+        Err(_) => Err(ZemError::VersionFileInvalid {
+            path: path.to_path_buf(),
+            message: "the file is not UTF-8 text (save it as UTF-8, or run `zem use`)".to_string(),
+        }),
     }
 }
 
@@ -233,7 +239,9 @@ pub fn find(start: &Path) -> Result<Found> {
     for dir in start.ancestors() {
         if home.as_deref() == Some(dir) {
             if dir.join(VERSION_FILE).is_file() {
-                return Err(ZemError::ProjectIsHome(dir.to_path_buf()));
+                return Err(ZemError::VersionFileInHome {
+                    path: dir.join(VERSION_FILE),
+                });
             }
             return Ok(Found::None);
         }
@@ -282,6 +290,17 @@ pub struct Resolved {
     pub source: Source,
     /// The directory of `.zephyr-version` if there is one, else the start directory.
     pub root: PathBuf,
+}
+
+impl Resolved {
+    /// The root when it is a project (has `.zephyr-version`), so its `boards/` count. A folder
+    /// on the global default may be anything, a clone of Zephyr included.
+    pub fn project_root(&self) -> Option<&Path> {
+        self.root
+            .join(VERSION_FILE)
+            .is_file()
+            .then_some(self.root.as_path())
+    }
 }
 
 /// `ZEM_ZEPHYR_VERSION` when set and not empty.
@@ -345,16 +364,12 @@ pub fn require(start: &Path, home: &ZemHome) -> Result<Resolved> {
 
 /// A version is installed once its environment is complete (`state.json` says so).
 pub fn is_installed(home: &ZemHome, version: &ZephyrVersion) -> bool {
-    #[derive(serde::Deserialize)]
-    struct Marker {
-        #[serde(default)]
-        complete: bool,
+    // A state another zem release wrote still counts: the environment is there.
+    match env::VersionDir::new(home, version).read_state() {
+        Ok(state) => state.is_some(),
+        Err(ZemError::CorruptState { message, .. }) => message.contains("schema"),
+        Err(_) => false,
     }
-    let path = home.version_dir(&version.to_string()).join("state.json");
-    matches!(
-        fsutil::read_json::<Marker>(&path),
-        Ok(Some(Marker { complete: true }))
-    )
 }
 
 /// Installed versions, releases newest first, then commits.
@@ -367,7 +382,7 @@ pub fn installed(home: &ZemHome) -> Vec<ZephyrVersion> {
         .filter_map(|e| ZephyrVersion::parse(&e.file_name().to_string_lossy()))
         .filter(|v| is_installed(home, v))
         .collect();
-    versions.sort();
+    versions.sort_by(ZephyrVersion::cmp_newest_first);
     versions
 }
 
@@ -472,6 +487,22 @@ mod tests {
             parse_file(p, " \n"),
             Err(ZemError::VersionFileInvalid { .. })
         ));
+    }
+
+    #[test]
+    fn windows_encodings_of_the_version_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(VERSION_FILE);
+        fs::write(&path, "\u{feff}v4.2.0\r\n").unwrap();
+        assert_eq!(read_file(&path).unwrap().unwrap().to_string(), "v4.2.0");
+        let utf16: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain("v4.2.0\r\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        fs::write(&path, utf16).unwrap();
+        let err = read_file(&path).unwrap_err();
+        assert!(err.to_string().contains("not UTF-8"), "{err}");
+        assert_eq!(read_file(&tmp.path().join("none")).unwrap(), None);
     }
 
     #[test]

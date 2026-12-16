@@ -31,6 +31,14 @@ impl Session {
     /// `zem install`.
     pub fn open(cwd: &Path) -> Result<Self> {
         let session = Self::load(cwd)?;
+        session.prepare()?;
+        Ok(session)
+    }
+
+    /// Writes the project's data and records the use; [`Session::open`] without it is
+    /// [`Session::load`].
+    pub fn prepare(&self) -> Result<()> {
+        let session = self;
         session.write_west_config()?;
         let exe = std::env::current_exe().map_err(ZemError::io("zem"))?;
         session.data.prepare(&exe)?;
@@ -40,7 +48,7 @@ impl Session {
             session.data.root(),
             &session.resolved.version.to_string(),
         );
-        Ok(session)
+        Ok(())
     }
 
     /// Like [`Session::open`], but writes nothing (for `zem doctor`).
@@ -88,9 +96,10 @@ impl Session {
         self.data.west_config_path()
     }
 
-    /// The project's `boards/` when it defines boards.
+    /// The project's `boards/` when it defines boards (and is a project: see
+    /// [`version::Resolved::project_root`]).
     pub fn board_roots(&self) -> Vec<PathBuf> {
-        Installed::board_roots(Some(self.root()))
+        Installed::board_roots(self.resolved.project_root())
     }
 
     /// Rewritten on every open, so it follows the version and the project's location.
@@ -109,11 +118,17 @@ impl Session {
             fsutil::atomic_write(&path, text.as_bytes())?;
             let cache = self.build_dir().join("CMakeCache.txt");
             if cache.exists() {
+                let board = crate::cli::build_board::cached_board(&cache).unwrap_or_default();
                 std::fs::remove_file(&cache).map_err(ZemError::io(&cache))?;
                 eprintln!(
-                    "{} build settings changed; the next `west build` reconfigures {}",
+                    "{} build settings changed; the next `west build` reconfigures {}{}",
                     console::style("note:").cyan().bold(),
-                    self.build_dir().display()
+                    self.build_dir().display(),
+                    if board.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (it was for {board}: pass `-b {board}` if west asks)")
+                    }
                 );
             }
         }

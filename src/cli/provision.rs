@@ -1,10 +1,10 @@
 //! Before `zem west build`: fetch what the board needs, with consent (design §7.2).
 //!
-//! On a terminal, what is missing is shown and confirmed once (`[Y/n]`), blobs of HALs already
-//! here included. Blobs of a HAL fetched just now are only known after fetching it, so those
-//! are asked about per module afterwards. Without a terminal nothing is fetched: the build
-//! stops with the `zem board add` command to run (blobs alone only warn, since builds often do
-//! without them).
+//! On a terminal, a missing HAL or toolchain is shown and confirmed once (`[Y/n]`), with blobs
+//! of HALs already here. Blobs of a HAL fetched just now are only known after fetching it, so
+//! those are asked about per module afterwards (default no). Without a terminal nothing is
+//! fetched: the build stops with the `zem board add` command to run. Missing blobs alone only
+//! warn, since builds often do without them.
 
 use std::io::IsTerminal;
 
@@ -64,7 +64,10 @@ pub fn ask_blob_license(c: &Candidate) -> Result<bool> {
 /// west, which knows best why it cannot build it.
 pub fn ensure_board(session: &mut Session, board: &str) -> Result<()> {
     let version = session.resolved.version.to_string();
-    let target = match session.installed.resolve(board, Some(session.data.root())) {
+    let target = match session
+        .installed
+        .resolve(board, session.resolved.project_root())
+    {
         Ok(target) => target,
         Err(e) => {
             eprintln!(
@@ -80,26 +83,21 @@ pub fn ensure_board(session: &mut Session, board: &str) -> Result<()> {
     if needs.is_empty() {
         return Ok(());
     }
-    let command = format!(
-        "zem board add {}{}",
-        target.board,
-        if needs.blobs.is_empty() && needs.hals.is_empty() {
-            ""
-        } else {
-            " --accept-blobs"
-        }
-    );
+    // Never suggest accepting licences nobody has seen: `zem board add` shows them and asks.
+    let command = format!("zem board add {}", target.board);
 
+    // Only blobs missing: builds often do without them, and declining is not remembered, so
+    // asking again on every build (with Enter meaning yes) would wear the consent down.
+    if needs.ready() {
+        let names: Vec<&str> = needs.blobs.iter().map(|c| c.module.as_str()).collect();
+        eprintln!(
+            "{} blobs of {} are not fetched; if the build needs them, run `{command}`",
+            style("warning:").yellow().bold(),
+            names.join(", ")
+        );
+        return Ok(());
+    }
     if !interactive() {
-        if needs.ready() {
-            let names: Vec<&str> = needs.blobs.iter().map(|c| c.module.as_str()).collect();
-            eprintln!(
-                "{} blobs of {} are not fetched; if the build needs them, run `{command}`",
-                style("warning:").yellow().bold(),
-                names.join(", ")
-            );
-            return Ok(());
-        }
         return Err(ZemError::BoardNotReady {
             board: target.board.clone(),
             version,
@@ -118,10 +116,6 @@ pub fn ensure_board(session: &mut Session, board: &str) -> Result<()> {
         .interact()
         .map_err(ZemError::Prompt)?;
     if !fetch {
-        if needs.ready() {
-            // Only blobs: build without them.
-            return Ok(());
-        }
         return Err(ZemError::BoardNotReady {
             board: target.board.clone(),
             version,

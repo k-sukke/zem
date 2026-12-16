@@ -41,6 +41,19 @@
 - 段階 1〜3 のあいだ、`LegacyProject` の文面（「もう読まない」）は `zem sync` が残っている現状と合わないが、新しいコマンドでしか出ないので、
   最終形の文面のままにした。
 
+### レビュー後の修正（段階 1）
+
+- 1 日以内のキャッシュに無いタグ・シリーズを指定されたら、一度だけ取り直してから「無い」と言う（当日のリリース対策）。
+  未来の `fetched_at`（時計のずれ）は古いキャッシュ扱い。取得処理を差し替えられるようにして、キャッシュの各経路をテストした。
+- `3.7` のようなシリーズも `VersionTooOld`。`04.2` は不正（タグと同じく先頭 0 を認めない）。
+- `.zephyr-version` 先頭の UTF-8 BOM は無視。UTF-16（PowerShell 5.1 の `echo >`）は「UTF-8 で保存するか `zem use`」と案内。
+- ホーム直下の `.zephyr-version` は専用のエラー（消して `zem use --global` を使うよう案内）。
+- 一覧が無いときのヘルプに「インストール済みと完全な SHA なら使える」を足した。
+- `zem list` は、現在のバージョンが rc や SHA で既定の一覧に無いときも、その行を足して `*` を付ける。
+- `ZephyrVersion` の `Ord`（新しい順）をやめ、`cmp_newest_first` にした（`max()` が最古になる罠を避ける）。
+- **（要確認）** サブフォルダでの `zem use` は、親の `.zephyr-version` を書き換える今の動き（設計どおり）のまま。書いたファイルが
+  今のフォルダに無いときは「その下のすべてのフォルダに効く」と一言出す。pyenv の `local` のように常に今のフォルダに書く案もある。
+
 ## 段階 2 で決めたこと
 
 - **置き場所**: `src/version/env.rs`（`VersionDir`、`VersionState`、内部用 manifest、`install` / `uninstall`）。
@@ -61,6 +74,16 @@
   `zem install` が入れた SDK を gc が消してしまう。`cache list` へのバージョンの表示は段階 5。
 - **確認**: macOS で v4.2.2 を実際にインストールした（約 60 秒、703 MB。zephyr のみの浅い取得、69 パッケージ、SDK 0.17.4 の minimal）。
   `west list`、2 回目の `install`（何もしない）、`cache gc --dry-run`（SDK を消さない）を確認した。
+
+### レビュー後の修正（段階 2）
+
+- 削除（`uninstall` と、作り直し前の破棄）は、ロックの中でまず `state.json` を消してから。途中で失敗しても「インストール済み」に
+  見えない。ロックを待つ間に別の `uninstall` が消していたら「インストールされていない」を返す。
+- `zem cache gc` は、すべての `version-*` ロックを試し取りして持ったまま判断する。使用中のものや状態が読めないものがあれば、
+  その回は SDK とツールチェーンを消さない（インストール・ボード追加が SDK を取ってから記録するまでの隙間で消さないため）。
+- 状態の判定を一本化: 別のスキーマ（別リリースの zem）は「インストール済みだが読めない」でエラー（破棄しない）。壊れた JSON は
+  中断したインストール扱いで、`install` が作り直す。
+- west が zephyr のコミットを返さなかったら、空文字を記録せずエラーにする。
 
 ## 段階 3 で決めたこと
 
@@ -91,6 +114,17 @@
   `xiao_rp2040`（hal_rpi_pico、cmsis、cmsis_6、arm-zephyr-eabi、約 37 秒）。その環境の venv / SDK を手で環境変数に設定して、
   `west build -b xiao_esp32c3 zephyr/samples/hello_world` が通った。`zem west` がこの環境を使うのは段階 4 なので、実機確認は段階 4 とまとめて依頼する。
 
+### レビュー後の修正（段階 3）
+
+- ロックを取った後に状態を読み直し、バージョンが消えていたら「インストールされていない」で止まる（幽霊の `state.json` を書かない）。
+- HAL の pip の制約は、記録した freeze ではなく、その時点の `uv pip freeze`（手で変えたパッケージを戻さない）。
+- blob は、ファイルが無いものだけが候補なので、ワークスペースの取得済み印があっても取り直す。
+- プロジェクトの `boards/` を見るのは `.zephyr-version` があるフォルダだけ（グローバル既定のときの Zephyr の clone などで、
+  全ボードが二重定義にならないように）。
+- `✓ HAL` は pip が通って記録した後に出す。記録された zephyr のコミットが空ならエラー。
+- `board list` の検索語は、設計 §7.4 をベンダーのディレクトリ名に合わせて直した。
+- `NotInZephyr` のヘルプ（旧 `sync` と共通）は段階 5 で直す。
+
 ## 段階 4 で決めたこと
 
 - プロジェクトのデータ（west-config、activate スクリプト、shell の rc）は `ZEM_HOME/projects/<フォルダ名>-<正規化したルートのハッシュ>/`
@@ -107,15 +141,24 @@
 - **（仮決め・要確認）`zem west build` の確認**: ボードは `-b`、無ければビルドディレクトリ（`-d` か `build/`）の CMakeCache の
   `BOARD`。`--help` と、ボードが分からないときは何もしない（west に任せる）。zem が解決できないボード（未対応ベンダーなど）も
   注記だけ出して west に任せる。
-  - 端末あり: 足りない HAL / toolchain / 取得済み HAL の blob を一覧して `[Y/n]` を一度聞く。新しく取った HAL が blob を持って
-    いれば、その後にモジュールごとに聞く（既定は no）。断ったら、blob だけが足りない場合はそのままビルド、それ以外はエラー。
-  - 端末なし: 何も取らず、`zem board add <board> [--accept-blobs]` を案内するエラー。足りないのが blob だけなら警告して続ける。
+  - 足りないのが blob だけなら、端末の有無にかかわらず警告して続ける（`zem board add <board>` を案内）。断っても記録しないので、
+    毎回 `[Y/n]`（Enter で同意）を出すと同意が形だけになるため。
+  - 端末あり: 足りない HAL / toolchain（と取得済み HAL の blob）を一覧して `[Y/n]` を一度聞く。新しく取った HAL が blob を持って
+    いれば、その後にモジュールごとに聞く（既定は no）。断ったらエラー。
+  - 端末なし: 何も取らず、`zem board add <board>` を案内するエラー。案内に `--accept-blobs` は付けない（見ていないライセンスへの
+    一括同意を勧めない。`zem board add` が端末で聞く）。
+  - ボードは `-b`、ビルドディレクトリの CMakeCache の `BOARD`（無ければ `CACHED_BOARD`）、環境変数 `BOARD` の順（west と同じ）。
+    west-config の変更で CMakeCache を消す前に読む。消すときの注記に、元のボード（`-b <board>`）を出す。
 - **（仮決め・要確認）`[env]`**: 新方式に `zem.toml` が無いので、strict 隔離・passthrough・追加変数は使えなくなった（提案どおり廃止の
   扱い）。`zem west` は常に `GIT_DIR` などを落とす。
 - `zem env --path`（新設）: そのシェルの activate スクリプトのパスを表示する。ヒントは `eval "$(zem env)"` / `. (zem env --path)` に。
 - `zem shell` の表示はボード一覧の代わりに Zephyr のバージョンを出す。
 - `zem doctor` の Flash 節は、`build/CMakeCache.txt` のボードで調べる（同期済みの状態ではなく）。Project 節の書き換えは段階 5。
 - `WestManaged`（`west update` / `init` の拒否）は残し、ヘルプを `zem board add` / `zem use` に向けた。
+
+レビュー後の修正: activate スクリプトは中身が変わったときだけ書く（Windows で実行中のスクリプトを置き換えない）。グローバル既定で
+ホーム直下でも動く（プロジェクトに何も書かないので、ホームを拒む理由が無い）。`zem use`（ローカル）と `zem board add` でも
+使用を記録する。プロジェクトの `boards/` は `.zephyr-version` のあるフォルダだけ。west-config の見出しから zem.toml を消した。
 
 確認: `zem west build -b xiao_esp32c3 -s hello`（実ネットワークで入れた v4.2.2）が通った。`fpb_ra6e2` は、端末なしでは
 `zem board add fpb_ra6e2 --accept-blobs` を案内して止まり、疑似端末で `y` → hal_renesas 取得 → blob を聞く（`n`）→ ビルド成功。

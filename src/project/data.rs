@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 
 use super::activate::{self, ACTIVATE_BAT, ACTIVATE_FISH, ACTIVATE_PS1, ACTIVATE_SH};
-use super::ensure_not_home;
 use super::west_config::WEST_CONFIG_FILE;
 use crate::env::shell::ShellKind;
 use crate::error::{Result, ZemError};
@@ -26,7 +25,6 @@ pub struct ProjectData {
 impl ProjectData {
     pub fn new(root: &Path, home: &ZemHome) -> Result<Self> {
         let root = platform::canonicalize(root).map_err(ZemError::io(root))?;
-        ensure_not_home(&root)?;
         let dir = home.projects_dir().join(project_dir_name(&root));
         Ok(ProjectData { root, dir })
     }
