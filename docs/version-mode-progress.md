@@ -12,7 +12,7 @@
 | 2 | `zem install` / `uninstall` | `claude/version-mode-2`（段階 1 の上） | #45 |
 | 3 | `zem board add` / `list` | `claude/version-mode-3`（段階 2 の上） | #46 |
 | 4 | プロジェクトのデータの移動、`Session`、`zem west` の不足検出 | `claude/version-mode-4`（段階 3 の上） | #47 |
-| 5 | 旧方式の削除、`init`、gc / doctor、README、0.6.0 | `claude/version-mode-5`（段階 4 の上） | 作業中 |
+| 5 | 旧方式の削除、`init`、gc / doctor、README、0.6.0 | `claude/version-mode-5`（段階 4 の上） | #48 |
 
 ## 計画との差分
 
