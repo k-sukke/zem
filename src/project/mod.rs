@@ -1,4 +1,5 @@
 pub mod activate;
+pub mod data;
 mod state;
 pub mod west_config;
 

@@ -446,129 +446,124 @@ packages = []
         .stderr(predicate::str::contains("zem.lock is invalid"));
 }
 
-/// A project whose `.zem/state.json` points at a fake ZEM_HOME, so build/run/env can be tested
-/// without downloading anything. `west` is a script that prints its arguments.
+/// A project on a fake installed Zephyr v4.2.0, so build/run/env can be tested without
+/// downloading anything. `west` is a script that prints its arguments and environment.
 #[cfg(unix)]
-mod synced {
+mod installed {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    pub fn setup(sb: &Sandbox) {
-        setup_with(sb, "");
+    fn script(path: &Path, body: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// `extra_toml` is appended to the generated zem.toml before it is hashed into the state.
-    pub fn setup_with(sb: &Sandbox, extra_toml: &str) {
-        sb.init("esp32c3_devkitm");
-        if !extra_toml.is_empty() {
-            let path = sb.path().join("zem.toml");
-            let text = fs::read_to_string(&path).unwrap();
-            fs::write(&path, format!("{text}\n{extra_toml}")).unwrap();
-        }
-        write_state(sb);
-    }
-
-    /// Fake stores in ZEM_HOME and a `.zem/state.json` matching the current zem.toml.
-    pub fn write_state(sb: &Sandbox) {
-        write_state_boards(sb, &["esp32c3_devkitm"]);
-    }
-
-    /// Like `write_state`, as if sync had resolved these boards (zem.toml is not touched).
-    pub fn write_state_boards(sb: &Sandbox, boards: &[&str]) {
+    /// Installs a fake `version` whose tree has `esp32c3_devkitm` (hal_espressif, riscv), with
+    /// `hals` already added and the riscv toolchain in the SDK.
+    pub fn install(sb: &Sandbox, version: &str, hals: &[&str]) -> std::path::PathBuf {
         let home = fs::canonicalize(sb.zem_home.path()).unwrap();
-        let ws = home.join("workspaces/ws-test");
-        let venv = home.join("venvs/py3.12-test");
-        let sdk = home.join("sdk/zephyr-sdk-0.17.2");
-        for dir in [
-            ws.join("zephyr"),
-            ws.join("modules/hal/espressif"),
-            ws.join("modules/crypto/mbedtls"),
-            venv.join("bin"),
-            sdk.join("riscv64-zephyr-elf/bin"),
+        let dir = home.join("versions").join(version);
+        let zephyr = dir.join("workspace/zephyr");
+        for (path, text) in [
+            (
+                "west.yml",
+                "manifest:\n  projects:\n    - name: hal_espressif\n      path: modules/hal/espressif\n",
+            ),
+            (
+                "boards/espressif/esp32c3_devkitm/board.yml",
+                "board:\n  name: esp32c3_devkitm\n  socs:\n  - name: esp32c3\n",
+            ),
+            (
+                "boards/espressif/esp32c3_devkitm/esp32c3_devkitm.yaml",
+                "identifier: esp32c3_devkitm\narch: riscv\n",
+            ),
+            (
+                "soc/espressif/soc.yml",
+                "family:\n- name: espressif_esp32\n  series:\n  - name: esp32c3\n    socs:\n    - name: esp32c3\n",
+            ),
         ] {
-            fs::create_dir_all(dir).unwrap();
+            let p = zephyr.join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
         }
-        let python = venv.join("bin/python");
-        fs::write(&python, "#!/bin/sh\necho \"python $*\"\n").unwrap();
-        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(
-            sdk.join("riscv64-zephyr-elf/bin/riscv64-zephyr-elf-gcc"),
-            "",
-        )
-        .unwrap();
-        let west = venv.join("bin/west");
-        fs::write(
-            &west,
-            "#!/bin/sh\necho \"west $*\"\necho \"sdk=$ZEPHYR_SDK_INSTALL_DIR base=$ZEPHYR_BASE idf=${IDF_PATH:-unset}\"\necho \"cwd=$(pwd -P)\"\necho \"westcfg=$WEST_CONFIG_LOCAL\"\necho \"gitdir=${GIT_DIR:-unset}\"\n",
-        )
-        .unwrap();
-        fs::set_permissions(&west, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let config = fs::read_to_string(sb.path().join("zem.toml")).unwrap();
-        let manifest = fs::read_to_string(sb.path().join("west.yml")).unwrap();
+        let venv = dir.join("venv");
+        script(&venv.join("bin/python"), "echo \"python $*\"\n");
+        script(
+            &venv.join("bin/west"),
+            "echo \"west $*\"\necho \"sdk=$ZEPHYR_SDK_INSTALL_DIR base=$ZEPHYR_BASE idf=${IDF_PATH:-unset}\"\necho \"cwd=$(pwd -P)\"\necho \"westcfg=$WEST_CONFIG_LOCAL\"\necho \"gitdir=${GIT_DIR:-unset}\"\n",
+        );
+        let sdk = home.join("sdk/zephyr-sdk-0.17.2");
+        let gcc = sdk.join("riscv64-zephyr-elf/bin/riscv64-zephyr-elf-gcc");
+        fs::create_dir_all(gcc.parent().unwrap()).unwrap();
+        fs::write(gcc, "").unwrap();
         let state = serde_json::json!({
-            "schema": 3,
-            "zem_version": "test",
-            "config_hash": zem::config::content_hash(&config, &manifest),
-            "zem_home": home,
-            "targets": boards.iter().map(|b| serde_json::json!({
-                "board": b,
-                "soc": "esp32c3",
-                "arch": "riscv",
-                "toolchains": ["riscv64-zephyr-elf"]
-            })).collect::<Vec<_>>(),
-            "workspace": { "key": "ws-test", "path": ws },
-            "zephyr_base": ws.join("zephyr"),
-            "modules": { "hal_espressif": ws.join("modules/hal/espressif") },
-            "venv": { "key": "py3.12-test", "path": venv },
-            "sdk": { "key": "0.17.2", "path": sdk },
-            "synced_at": 0
+            "schema": 1,
+            "version": version,
+            "zephyr_commit": "413b789deb391d3a37d06b463288a5fe765ee57e",
+            "sdk_version": "0.17.2",
+            "python": "3.12",
+            "hals": hals,
+            "toolchains": ["riscv64-zephyr-elf"],
+            "complete": true,
         });
-        fs::create_dir_all(sb.path().join(".zem")).unwrap();
-        fs::write(
-            sb.path().join(".zem/state.json"),
-            serde_json::to_vec_pretty(&state).unwrap(),
-        )
-        .unwrap();
+        fs::write(dir.join("state.json"), state.to_string()).unwrap();
+        dir
+    }
+
+    /// A project pinned to an installed v4.2.0 where esp32c3_devkitm is ready.
+    pub fn setup(sb: &Sandbox) -> std::path::PathBuf {
+        let dir = install(sb, "v4.2.0", &["hal_espressif"]);
+        fs::write(sb.path().join(".zephyr-version"), "v4.2.0\n").unwrap();
+        dir
+    }
+
+    fn west_config(sb: &Sandbox) -> std::path::PathBuf {
+        let projects = sb.zem_home.path().join("projects");
+        let dir = fs::read_dir(&projects)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        dir.join("west-config")
     }
 
     #[test]
-    fn west_build_uses_project_west_config_and_isolated_env() {
+    fn west_build_uses_the_versions_environment() {
         let sb = Sandbox::new();
-        sb.init("esp32c3_devkitm");
-        write_state(&sb);
+        let dir = setup(&sb);
         let out = sb
             .zem()
             .env("IDF_PATH", "/bogus/esp-idf")
             .env("WEST_CONFIG_LOCAL", "/bogus/config")
-            .args(["west", "build", "-p"])
+            .args(["west", "build", "-p", "-b", "esp32c3_devkitm"])
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
         let stdout = String::from_utf8(out.stdout).unwrap();
-        assert!(stdout.contains("west build -p\n"), "{stdout}");
+        assert!(
+            stdout.contains("west build -p -b esp32c3_devkitm\n"),
+            "{stdout}"
+        );
         assert!(stdout.contains("sdk/zephyr-sdk-0.17.2 base="), "{stdout}");
         assert!(stdout.contains("idf=unset"), "{stdout}");
 
-        let root = fs::canonicalize(sb.path()).unwrap();
-        let west_config = root.join(".zem/west-config");
+        let west_config = fs::canonicalize(west_config(&sb)).unwrap();
         assert!(
             stdout.contains(&format!("westcfg={}\n", west_config.display())),
             "{stdout}"
         );
         let text = fs::read_to_string(&west_config).unwrap();
-        assert!(text.contains("board = esp32c3_devkitm\n"), "{text}");
-        assert!(!text.contains("project-filter"), "{text}");
+        assert!(!text.contains("board ="), "{text}");
         assert!(
             text.contains(&format!(
                 "base = {}\n",
-                fs::canonicalize(sb.zem_home.path())
-                    .unwrap()
-                    .join("workspaces/ws-test/zephyr")
-                    .display()
+                dir.join("workspace/zephyr").display()
             )),
             "{text}"
         );
+        let root = fs::canonicalize(sb.path()).unwrap();
         assert!(
             text.contains(&format!("dir-fmt = {}\n", root.join("build").display())),
             "{text}"
@@ -577,178 +572,135 @@ mod synced {
             text.contains("-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF\n"),
             "{text}"
         );
+        // The project holds nothing but what the user wrote.
+        assert!(!sb.path().join(".zem").exists());
+        assert!(!sb.path().join(".gitignore").exists());
+        let uses = fs::read_to_string(sb.zem_home.path().join("project-uses.json")).unwrap();
+        assert!(uses.contains("\"version\": \"v4.2.0\""), "{uses}");
     }
 
     #[test]
-    fn changed_build_settings_drop_the_cmake_cache() {
+    fn a_board_missing_parts_stops_without_a_terminal() {
         let sb = Sandbox::new();
-        sb.init("esp32c3_devkitm");
-        write_state(&sb);
+        install(&sb, "v4.2.0", &[]);
+        fs::write(sb.path().join(".zephyr-version"), "v4.2.0\n").unwrap();
+        sb.zem()
+            .args(["west", "build", "-b", "esp32c3_devkitm"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("HAL        hal_espressif"))
+            .stderr(predicate::str::contains(
+                "run `zem board add esp32c3_devkitm`, then",
+            ))
+            .stdout(predicate::str::is_empty());
+
+        // The board of an existing build directory is checked too.
+        let cache = sb.path().join("build/CMakeCache.txt");
+        fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        fs::write(&cache, "BOARD:STRING=esp32c3_devkitm\n").unwrap();
+        sb.zem()
+            .args(["west", "build"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("hal_espressif"));
+        // Other commands and help are not.
+        sb.zem().args(["west", "flash"]).assert().success();
+        sb.zem()
+            .args(["west", "build", "-b", "esp32c3_devkitm", "--help"])
+            .assert()
+            .success();
+    }
+
+    #[test]
+    fn unknown_boards_are_left_to_west() {
+        let sb = Sandbox::new();
+        setup(&sb);
+        sb.zem()
+            .args(["west", "build", "-b", "no_such_board"])
+            .assert()
+            .success()
+            .stderr(predicate::str::contains(
+                "cannot tell what no_such_board needs",
+            ))
+            .stdout(predicate::str::contains("west build -b no_such_board\n"));
+        sb.zem()
+            .args(["west", "build", "-p"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("west build -p\n"));
+    }
+
+    #[test]
+    fn switching_versions_drops_the_cmake_cache() {
+        let sb = Sandbox::new();
+        setup(&sb);
+        install(&sb, "v4.1.0", &["hal_espressif"]);
         let cache = sb.path().join("build/CMakeCache.txt");
         let build = || sb.zem().args(["west", "build"]).output().unwrap();
 
         assert!(build().status.success());
         fs::create_dir_all(cache.parent().unwrap()).unwrap();
-        fs::write(&cache, "").unwrap();
+        fs::write(&cache, "BOARD:STRING=esp32c3_devkitm\n").unwrap();
         assert!(build().status.success());
         assert!(cache.exists(), "unchanged settings must keep the build");
 
-        let state_path = sb.path().join(".zem/state.json");
-        let state = fs::read_to_string(&state_path).unwrap();
-        fs::write(
-            &state_path,
-            state.replace(
-                "\"board\": \"esp32c3_devkitm\"",
-                "\"board\": \"esp32c3_devkitm/other\"",
-            ),
-        )
-        .unwrap();
+        // v4.1.0 lacks the board's HAL: the board is read before the cache goes.
+        install(&sb, "v4.1.0", &[]);
+        fs::write(sb.path().join(".zephyr-version"), "v4.1.0\n").unwrap();
         let out = build();
-        assert!(out.status.success(), "{out:?}");
-        assert!(!cache.exists(), "a changed board must force a reconfigure");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("reconfigures"));
-    }
-
-    fn two_boards(sb: &Sandbox) {
-        sb.init("esp32c3_devkitm");
-        write_state_boards(sb, &["esp32c3_devkitm", "esp32s3_devkitc/esp32s3/procpu"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stderr}");
+        assert!(!cache.exists(), "another Zephyr must force a reconfigure");
+        assert!(stderr.contains("reconfigures"), "{stderr}");
+        assert!(stderr.contains("-b esp32c3_devkitm"), "{stderr}");
+        assert!(stderr.contains("hal_espressif"), "{stderr}");
     }
 
     #[test]
-    fn several_boards_need_b_to_build() {
+    fn an_uninstalled_version_points_to_install() {
         let sb = Sandbox::new();
-        two_boards(&sb);
+        fs::write(sb.path().join(".zephyr-version"), "v4.2.0\n").unwrap();
         sb.zem()
             .args(["west", "build"])
             .assert()
             .failure()
-            .stderr(predicate::str::contains("needs `-b <board>`"))
-            .stderr(predicate::str::contains("esp32s3_devkitc/esp32s3/procpu"))
+            .stderr(predicate::str::contains("zem install v4.2.0"));
+    }
+
+    #[test]
+    fn uninstall_keeps_versions_projects_use() {
+        let sb = Sandbox::new();
+        setup(&sb);
+        sb.zem().args(["west", "flash"]).assert().success();
+        sb.zem()
+            .args(["uninstall", "v4.2.0"])
+            .assert()
+            .failure()
             .stderr(predicate::str::contains(
-                "zem west build -b esp32c3_devkitm",
+                fs::canonicalize(sb.path()).unwrap().display().to_string(),
             ));
-        // Other west commands take no board.
-        sb.zem().args(["west", "flash"]).assert().success();
+        // A project that moved on does not hold the version.
+        fs::write(sb.path().join(".zephyr-version"), "v4.1.0\n").unwrap();
+        sb.zem().args(["uninstall", "v4.2.0"]).assert().success();
+
+        // `zem use` alone records the project.
+        install(&sb, "v4.2.0", &[]);
+        let other = tempfile::tempdir().unwrap();
         sb.zem()
-            .args(["west", "build", "--help"])
+            .current_dir(other.path())
+            .args(["use", "v4.2.0"])
             .assert()
             .success();
-    }
-
-    #[test]
-    fn b_selects_a_declared_board_in_any_spelling() {
-        let sb = Sandbox::new();
-        two_boards(&sb);
-        for form in [
-            vec!["-b", "esp32s3_devkitc"],
-            vec!["-besp32s3_devkitc"],
-            vec!["--board=esp32s3_devkitc/esp32s3/procpu"],
-            vec!["-nb", "esp32s3_devkitc"],
-            vec!["--bo", "esp32c3_devkitm"],
-            vec!["-p", "-b", "esp32c3_devkitm", "--", "-DX=1"],
-        ] {
-            let out = sb
-                .zem()
-                .arg("west")
-                .arg("build")
-                .args(&form)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{form:?}: {out:?}");
-        }
-        // The west config has no default board with several.
-        let text = fs::read_to_string(sb.path().join(".zem/west-config")).unwrap();
-        assert!(!text.contains("board ="), "{text}");
-    }
-
-    #[test]
-    fn an_undeclared_board_is_refused_with_the_declared_ones() {
-        let sb = Sandbox::new();
-        two_boards(&sb);
         sb.zem()
-            .args(["west", "build", "-b", "xiao_esp32c3"])
+            .args(["uninstall", "v4.2.0"])
             .assert()
             .failure()
-            .stderr(predicate::str::contains("not one of the project's boards"))
-            .stderr(predicate::str::contains("esp32c3_devkitm, esp32s3_devkitc"))
-            .stderr(predicate::str::contains("zem sync"));
-        // `--` hands the rest to CMake, which is not checked.
-        sb.zem()
-            .args([
-                "west",
-                "build",
-                "-b",
-                "esp32c3_devkitm",
-                "--",
-                "-b",
-                "other",
-            ])
-            .assert()
-            .success();
-    }
-
-    #[test]
-    fn an_existing_build_directory_needs_no_b() {
-        let sb = Sandbox::new();
-        two_boards(&sb);
-        // The first command writes the west config (and would drop an older cache).
-        sb.zem().args(["west", "flash"]).assert().success();
-        fs::create_dir_all(sb.path().join("build")).unwrap();
-        fs::write(
-            sb.path().join("build/CMakeCache.txt"),
-            "BOARD:STRING=esp32c3_devkitm\n",
-        )
-        .unwrap();
-        sb.zem().args(["west", "build"]).assert().success();
-        sb.zem()
-            .args(["west", "build", "-d", "other"])
-            .assert()
-            .failure();
-        fs::create_dir_all(sb.path().join("other")).unwrap();
-        fs::write(
-            sb.path().join("other/CMakeCache.txt"),
-            "BOARD:STRING=esp32s3_devkitc/esp32s3/procpu\n",
-        )
-        .unwrap();
-        sb.zem()
-            .args(["west", "build", "-d", "other"])
-            .assert()
-            .success();
-        sb.zem()
-            .args(["west", "build", "--build-dir=other"])
-            .assert()
-            .success();
-        // A cache of a board that is no longer declared is refused, not built.
-        fs::write(
-            sb.path().join("other/CMakeCache.txt"),
-            "BOARD:STRING=xiao_esp32c3\n",
-        )
-        .unwrap();
-        sb.zem()
-            .args(["west", "build", "-d", "other"])
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains("xiao_esp32c3"))
-            .stderr(predicate::str::contains("not one of the project's boards"));
-    }
-
-    #[test]
-    fn one_board_builds_without_b_as_before() {
-        let sb = Sandbox::new();
-        sb.init("esp32c3_devkitm");
-        write_state(&sb);
-        sb.zem().args(["west", "build"]).assert().success();
-        sb.zem()
-            .args(["west", "build", "-b", "esp32c3_devkitm"])
-            .assert()
-            .success();
-        sb.zem()
-            .args(["west", "build", "-b", "nope"])
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains("not one of the project's boards"));
-        let text = fs::read_to_string(sb.path().join(".zem/west-config")).unwrap();
-        assert!(text.contains("board = esp32c3_devkitm\n"), "{text}");
+            .stderr(predicate::str::contains(
+                fs::canonicalize(other.path())
+                    .unwrap()
+                    .display()
+                    .to_string(),
+            ));
     }
 
     #[test]
@@ -771,42 +723,17 @@ mod synced {
         };
         assert_eq!(var("IDF_PATH"), None);
         assert_eq!(var("ZEM_ACTIVE").as_deref(), Some("1"));
-        assert!(var("VIRTUAL_ENV").unwrap().ends_with("venvs/py3.12-test"));
+        assert!(
+            var("VIRTUAL_ENV")
+                .unwrap()
+                .ends_with("versions/v4.2.0/venv")
+        );
         assert!(
             var("PATH")
                 .unwrap()
                 .starts_with(&var("VIRTUAL_ENV").unwrap())
         );
         assert_eq!(var("ZEPHYR_TOOLCHAIN_VARIANT").as_deref(), Some("zephyr"));
-    }
-
-    #[test]
-    fn strict_isolation_keeps_only_allowlisted_variables() {
-        let sb = Sandbox::new();
-        setup_with(
-            &sb,
-            "[env]\nisolation = \"strict\"\npassthrough = [\"MY_TOKEN\"]\n",
-        );
-        let out = sb
-            .zem()
-            .env("EDITOR", "vim")
-            .env("MY_TOKEN", "t")
-            .env("LC_ALL", "C")
-            .args(["run", "env"])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        let env = String::from_utf8(out.stdout).unwrap();
-        let has = |k: &str| env.lines().any(|l| l.starts_with(&format!("{k}=")));
-        assert!(!has("EDITOR") && !has("NO_COLOR"), "{env}");
-        assert!(has("MY_TOKEN") && has("LC_ALL") && has("PATH") && has("ZEPHYR_BASE"));
-
-        sb.zem()
-            .env("EDITOR", "vim")
-            .args(["env", "--shell", "bash"])
-            .assert()
-            .success()
-            .stdout(predicate::str::contains("EDITOR").not());
     }
 
     #[test]
@@ -825,15 +752,6 @@ mod synced {
             .assert()
             .success()
             .stdout(predicate::str::contains("GIT_INDEX_FILE=/hook/index.tmp\n"));
-
-        let kept = Sandbox::new();
-        setup_with(&kept, "[env]\npassthrough = [\"GIT_DIR\"]\n");
-        kept.zem()
-            .env("GIT_DIR", "/hook/.git")
-            .args(["west", "build"])
-            .assert()
-            .success()
-            .stdout(predicate::str::contains("gitdir=/hook/.git\n"));
     }
 
     #[test]
@@ -894,59 +812,38 @@ mod synced {
             .assert()
             .success()
             .stdout(predicate::str::contains("\"ZEM_ACTIVE\": \"1\""));
+        let out = sb
+            .zem()
+            .args(["env", "--shell", "bash", "--path"])
+            .output()
+            .unwrap();
+        let path = String::from_utf8(out.stdout).unwrap();
+        assert!(path.trim_end().ends_with("activate.sh"), "{path}");
+        assert!(Path::new(path.trim_end()).is_file(), "{path}");
     }
 
     #[test]
-    fn stale_config_requires_sync() {
+    fn west_update_is_managed_by_zem() {
         let sb = Sandbox::new();
         setup(&sb);
-        for file in ["zem.toml", "west.yml"] {
-            let path = sb.path().join(file);
-            let original = fs::read_to_string(&path).unwrap();
-            fs::write(&path, format!("{original}\n# edited\n")).unwrap();
+        for args in [
+            &["west", "update"][..],
+            &["west", "-v", "update", "-k"],
+            &["west", "init"],
+        ] {
             sb.zem()
-                .args(["west", "build"])
+                .args(args)
                 .assert()
                 .failure()
-                .stderr(predicate::str::contains("zem.toml or west.yml changed"))
-                .stderr(predicate::str::contains("zem sync"));
-            fs::write(&path, original).unwrap();
+                .stderr(predicate::str::contains("is managed by zem"))
+                .stderr(predicate::str::contains("zem board add"));
         }
-    }
-}
-
-#[test]
-fn west_update_is_left_to_sync() {
-    let sb = Sandbox::new();
-    sb.init("esp32c3_devkitm");
-    for args in [
-        &["west", "update"][..],
-        &["west", "-v", "update", "-k"],
-        &["west", "init"],
-    ] {
+        // Asking for help is not updating.
         sb.zem()
-            .args(args)
+            .args(["west", "update", "-h"])
             .assert()
-            .failure()
-            .stderr(predicate::str::contains("is managed by zem"))
-            .stderr(predicate::str::contains("zem sync"));
+            .stderr(predicate::str::contains("is managed by zem").not());
     }
-    // Asking for help is not updating.
-    sb.zem()
-        .args(["west", "update", "-h"])
-        .assert()
-        .stderr(predicate::str::contains("is managed by zem").not());
-}
-
-#[test]
-fn west_without_sync_points_to_sync() {
-    let sb = Sandbox::new();
-    sb.init("esp32c3_devkitm");
-    sb.zem()
-        .args(["west", "build"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("not been synced"));
 }
 
 #[test]

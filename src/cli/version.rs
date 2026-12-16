@@ -116,6 +116,12 @@ pub fn use_version(ctx: &Context, args: UseArgs) -> Result<ExitCode> {
     version::write_file(&path, &version)?;
     println!("{} {version} → {}", style("✓").green(), path.display());
     if !args.global
+        && let Some(dir) = path.parent()
+    {
+        // So `zem uninstall` knows the project uses it before it ever runs west.
+        let _ = crate::store::uses::record(&home, dir, &version.to_string());
+    }
+    if !args.global
         && let Ok(cwd) = platform::canonicalize(&ctx.cwd)
         && path.parent() != Some(cwd.as_path())
     {

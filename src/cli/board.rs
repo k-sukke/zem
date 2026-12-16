@@ -7,7 +7,7 @@ use clap::{Args, Subcommand};
 use console::style;
 
 use super::Context;
-use crate::error::{Result, ZemError};
+use crate::error::Result;
 use crate::home::ZemHome;
 use crate::sync::blobs::{Accept, Ask, Candidate};
 use crate::version::boards::{self, BoardStatus, Installed};
@@ -72,27 +72,12 @@ fn open(ctx: &Context, home: &ZemHome) -> Result<(Resolved, Installed)> {
     Ok((resolved, installed))
 }
 
-fn ask_blob_license(c: &Candidate) -> Result<bool> {
-    eprintln!("  {} has binary blobs", style(&c.project).bold());
-    if let Some(description) = &c.description {
-        eprintln!("  {description}");
-    }
-    for license in &c.licenses {
-        eprintln!("  license: {}", license.display());
-    }
-    dialoguer::Confirm::with_theme(&dialoguer::theme::ColorfulTheme::default())
-        .with_prompt(format!(
-            "Accept the license and fetch the blobs of {}?",
-            c.project
-        ))
-        .default(false)
-        .interact()
-        .map_err(ZemError::Prompt)
-}
-
 fn add(ctx: &Context, args: AddArgs) -> Result<ExitCode> {
     let home = ZemHome::resolve()?;
     let (resolved, mut installed) = open(ctx, &home)?;
+    if let Some(root) = resolved.project_root() {
+        let _ = crate::store::uses::record(&home, root, &resolved.version.to_string());
+    }
     let targets = args
         .boards
         .iter()
@@ -100,7 +85,7 @@ fn add(ctx: &Context, args: AddArgs) -> Result<ExitCode> {
         .collect::<Result<Vec<_>>>()?;
 
     let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    let mut ask = |c: &Candidate| ask_blob_license(c);
+    let mut ask = |c: &Candidate| super::provision::ask_blob_license(c);
     let mut report = |what: &str| eprintln!("{} {what}", style("✓").green());
     let added = boards::add(
         &home,
