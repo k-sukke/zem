@@ -8,7 +8,7 @@
 | 段階 | 内容 | ブランチ / PR | 状態 |
 |---|---|---|---|
 | 0 | 設計メモ | `claude/version-mode-design`（#42 `claude/sdk-1x` の上） | #43 |
-| 1 | `.zephyr-version`、`zem use` / `current` / `list` | `claude/version-mode-1`（段階 0 の上） | PR 作成 |
+| 1 | `.zephyr-version`、`zem use` / `current` / `list` | `claude/version-mode-1`（段階 0 の上） | #44 |
 | 2 | `zem install` / `uninstall` | | 未着手 |
 | 3 | `zem board add` / `list` | | 未着手 |
 | 4 | プロジェクトのデータの移動、`Session`、`zem west` の不足検出 | | 未着手 |
