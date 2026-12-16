@@ -9,7 +9,7 @@ use console::style;
 use super::Context;
 use crate::error::Result;
 use crate::home::ZemHome;
-use crate::sync::blobs::{Accept, Ask, Candidate};
+use crate::version::blobs::{Accept, Ask, Candidate};
 use crate::version::boards::{self, BoardStatus, Installed};
 use crate::version::{self, Resolved};
 

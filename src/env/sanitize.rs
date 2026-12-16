@@ -1,7 +1,6 @@
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
-use crate::platform;
 use crate::vendor;
 
 /// Besides these, every vendor profile adds the variables of its own SDK (`crate::vendor`).
@@ -17,7 +16,7 @@ pub const DENY_EXACT: &[&str] = &[
 ];
 
 /// Variables that point git at another repository. Set inside git hooks, they would redirect
-/// every git command west runs on the workspace, so zem drops them there (sync, `zem west`).
+/// every git command west runs on the workspace, so zem drops them there (`zem west`, installs).
 /// `zem run`, `zem shell` and activation keep them: a hook may run tools through zem.
 pub const GIT_REPOSITORY_VARS: &[&str] = &[
     "GIT_DIR",
@@ -43,45 +42,6 @@ pub fn is_denied(key: &OsStr) -> bool {
             .copied()
             .chain(vendor::env_prefixes())
             .any(|p| upper.starts_with(p))
-}
-
-/// Variables west's flash and debug runners read for their own settings. Only the user sets
-/// them, so strict mode keeps them like `[env].passthrough` would.
-const RUNNER_ENV_VARS: &[&str] = &["ESPTOOL_PORT", "PYOCD_DAPARG", "BMP_GDB_SERIAL", "T32_DIR"];
-
-/// What git needs to reach private repositories (SSH agents and commands, credential helpers
-/// and prompts, git configuration from the environment). Kept in strict mode on every OS.
-const GIT_AUTH_ENV_VARS: &[&str] = &[
-    "SSH_AUTH_SOCK",
-    "GIT_SSH",
-    "GIT_SSH_COMMAND",
-    "GIT_SSH_VARIANT",
-    "GIT_ASKPASS",
-    "SSH_ASKPASS",
-    "SSH_ASKPASS_REQUIRE",
-    "GIT_TERMINAL_PROMPT",
-    "GCM_*",
-    "GIT_CONFIG_*",
-    "GIT_SSL_CAINFO",
-    "GIT_SSL_CAPATH",
-];
-
-/// Kept in `[env].isolation = "strict"` mode (besides PATH and `[env].passthrough`).
-/// A trailing `*` in the platform table matches a prefix.
-pub fn is_strict_allowed(key: &OsStr) -> bool {
-    let Some(key) = key.to_str() else {
-        return false;
-    };
-    platform::strict_env_allowlist()
-        .iter()
-        .chain(RUNNER_ENV_VARS)
-        .chain(GIT_AUTH_ENV_VARS)
-        .any(|entry| match entry.strip_suffix('*') {
-            Some(prefix) => key
-                .get(..prefix.len())
-                .is_some_and(|head| platform::env_key_eq(OsStr::new(head), OsStr::new(prefix))),
-            None => platform::env_key_eq(OsStr::new(key), OsStr::new(entry)),
-        })
 }
 
 /// PATH entries that belong to a vendor SDK (ESP-IDF, ...), another Zephyr SDK, or a foreign
@@ -115,30 +75,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strict_keeps_git_authentication() {
-        for key in [
-            "SSH_AUTH_SOCK",
-            "GIT_SSH_COMMAND",
-            "GIT_ASKPASS",
-            "GCM_INTERACTIVE",
-            "GIT_CONFIG_GLOBAL",
-            "GIT_CONFIG_KEY_0",
-        ] {
-            assert!(is_strict_allowed(OsStr::new(key)), "{key}");
-        }
-        assert!(!is_strict_allowed(OsStr::new("GIT_DIR")));
-        // Repository variables are dropped only where west runs git (see GIT_REPOSITORY_VARS).
-        assert!(!is_denied(OsStr::new("GIT_DIR")) && !is_denied(OsStr::new("GIT_SSH_COMMAND")));
-    }
-
-    #[test]
-    fn strict_keeps_runner_settings() {
-        assert!(is_strict_allowed(OsStr::new("PYOCD_DAPARG")));
-        assert!(is_strict_allowed(OsStr::new("ESPTOOL_PORT")));
-        assert!(!is_strict_allowed(OsStr::new("PICO_SDK_PATH")));
-    }
-
-    #[test]
     fn detects_python_environments_by_marker() {
         let tmp = tempfile::tempdir().unwrap();
         let venv = tmp.path().join("venv");
@@ -166,22 +102,6 @@ mod tests {
         }
         for key in ["HOME", "PATH", "HTTPS_PROXY", "ZEM_HOME", "IDFX"] {
             assert!(!is_denied(OsStr::new(key)), "{key}");
-        }
-    }
-
-    #[test]
-    fn strict_allowlist_matches_exact_names_and_prefixes() {
-        assert!(is_strict_allowed(OsStr::new(
-            platform::strict_env_allowlist()[0]
-        )));
-        assert!(!is_strict_allowed(OsStr::new("EDITOR")));
-        assert!(!is_strict_allowed(OsStr::new("IDF_PATH")));
-        for prefix in platform::strict_env_allowlist()
-            .iter()
-            .filter_map(|e| e.strip_suffix('*'))
-        {
-            assert!(is_strict_allowed(OsStr::new(&format!("{prefix}ALL"))));
-            assert!(!is_strict_allowed(OsStr::new(&prefix[..prefix.len() - 1])));
         }
     }
 

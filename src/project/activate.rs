@@ -1,6 +1,5 @@
 use std::path::Path;
 
-use super::ProjectDir;
 use crate::env::shell::{batch_escape, fish_quote, powershell_quote, single_quote};
 use crate::error::Result;
 use crate::fsutil;
@@ -179,12 +178,6 @@ pub fn fish_init_command(root: &Path, exe: &Path) -> String {
         fish_quote(&exe.to_string_lossy()),
         fish_quote(&root.to_string_lossy())
     )
-}
-
-impl ProjectDir {
-    pub fn write_activate_scripts(&self, zem_exe: &Path) -> Result<()> {
-        write_activate_scripts(&self.state_dir(), self.root(), zem_exe)
-    }
 }
 
 /// The activate scripts for the project at `root`, written into `dir` where they differ (a

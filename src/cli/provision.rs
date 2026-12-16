@@ -12,7 +12,7 @@ use console::style;
 
 use crate::error::{Result, ZemError};
 use crate::session::Session;
-use crate::sync::blobs::{Accept, Ask, Candidate};
+use crate::version::blobs::{Accept, Ask, Candidate};
 use crate::version::boards::{self, Needs};
 
 fn interactive() -> bool {

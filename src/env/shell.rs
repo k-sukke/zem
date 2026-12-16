@@ -132,8 +132,7 @@ fn batch_caret_escape(value: &str) -> String {
     out
 }
 
-/// A name every shell can set: `[A-Za-z_][A-Za-z0-9_]*`. `[env]` names must look like this,
-/// since one `zem.toml` is shared between POSIX shells, fish, PowerShell and cmd.
+/// A name every shell can set: `[A-Za-z_][A-Za-z0-9_]*`.
 pub fn is_portable_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars
@@ -146,7 +145,7 @@ pub fn is_portable_name(name: &str) -> bool {
 /// and fish output, so anything else could run as a command. PowerShell and cmd also accept
 /// Windows names such as `PROGRAMFILES(X86)`; their output quotes or escapes the name, and only
 /// control characters (a line break would start another command) are refused. Names come from
-/// the process environment too, so this is checked here and not only in config validation.
+/// the process environment, so nothing else has checked them.
 fn name_allowed(name: &str, shell: ShellKind) -> bool {
     match shell {
         ShellKind::Posix | ShellKind::Fish => is_portable_name(name),

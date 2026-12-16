@@ -1,13 +1,12 @@
 //! Espressif ESP32 series.
 
-use super::{KnownBoard, PathMarker, SocInfo, UsbId, VendorProfile, board, soc};
+use super::{PathMarker, SocInfo, UsbId, VendorProfile, soc};
 use crate::board::Arch;
 
 pub const PROFILE: VendorProfile = VendorProfile {
     id: "espressif",
     soc_dir: "espressif",
     socs: SOCS,
-    boards: BOARDS,
     hal_modules: &["hal_espressif"],
     env_prefixes: &["IDF_"],
     env_vars: &[
@@ -54,24 +53,6 @@ const SOCS: &[SocInfo] = &[
     soc("esp32c3", Arch::Riscv, None, None),
     soc("esp32c6", Arch::Riscv, None, Some("hpcore")),
     soc("esp32h2", Arch::Riscv, None, None),
-];
-
-/// Must be re-checked against `boards/espressif` of each supported Zephyr release.
-const BOARDS: &[KnownBoard] = &[
-    board("esp32_devkitc", "ESP32-DevKitC"),
-    board("esp32_ethernet_kit", "ESP32-Ethernet-Kit"),
-    board("esp32s2_saola", "ESP32-S2-Saola-1"),
-    board("esp32s2_devkitc", "ESP32-S2-DevKitC"),
-    board("esp32s3_devkitc", "ESP32-S3-DevKitC"),
-    board("esp32s3_devkitm", "ESP32-S3-DevKitM"),
-    board("esp8684_devkitm", "ESP8684-DevKitM (ESP32-C2)"),
-    board("esp32c3_devkitm", "ESP32-C3-DevKitM"),
-    board("esp32c3_devkitc", "ESP32-C3-DevKitC"),
-    board("esp32c6_devkitc", "ESP32-C6-DevKitC"),
-    board("esp32h2_devkitm", "ESP32-H2-DevKitM"),
-    board("xiao_esp32s3", "Seeed XIAO ESP32S3"),
-    board("xiao_esp32c3", "Seeed XIAO ESP32C3"),
-    board("xiao_esp32c6", "Seeed XIAO ESP32C6"),
 ];
 
 #[cfg(test)]

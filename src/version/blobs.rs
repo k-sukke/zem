@@ -1,5 +1,5 @@
 //! Consent for binary blobs. Fetching a module's blobs means accepting their licenses, which
-//! is asked at sync time and never stored: not in zem.toml, not in zem.lock. Blobs that are
+//! is asked when a board is added and never stored. Blobs that are
 //! already present are not fetched again, so they are not asked about either.
 
 use std::path::PathBuf;
@@ -29,7 +29,7 @@ impl Candidate {
     }
 }
 
-/// What `zem sync --accept-blobs[=MODULE,...]` accepts, without asking.
+/// What `zem board add --accept-blobs[=MODULE,...]` accepts, without asking.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Accept {
     #[default]

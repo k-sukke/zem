@@ -44,11 +44,11 @@ fn need(runner: &str) -> Option<Need> {
         "uf2" => Nothing("copies to a board in UF2 bootloader mode"),
         "pyocd" => Host {
             lookup: |_| on_path("pyocd"),
-            get: "pyOCD is installed by `zem sync` (Zephyr's run-test requirements)",
+            get: "pyOCD is installed by `zem install` (Zephyr's run-test requirements)",
         },
         "blackmagicprobe" => Host {
             lookup: |r| configured(r, "gdb", "gdb"),
-            get: "the GDB comes with the Zephyr SDK's toolchain; run `zem sync`",
+            get: "the GDB comes with the Zephyr SDK's toolchain; run `zem board add <board>`",
         },
         "openocd" => Host {
             lookup: |r| configured(r, "openocd", "openocd"),

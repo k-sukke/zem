@@ -4,16 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::config::{EnvConfig, LoadedConfig};
 use crate::env::{EnvBuilder, EnvLocations, zem_env};
 use crate::error::{Result, ZemError};
 use crate::fsutil;
 use crate::home::ZemHome;
-use crate::platform;
 use crate::project::data::ProjectData;
 use crate::project::west_config::{self, WestConfigInputs};
-use crate::project::{ProjectState, STATE_SCHEMA};
-use crate::store::{sdk, uses};
+use crate::store::uses;
 use crate::version::boards::Installed;
 use crate::version::{self, Resolved};
 
@@ -39,9 +36,10 @@ impl Session {
     /// [`Session::load`].
     pub fn prepare(&self) -> Result<()> {
         let session = self;
-        session.write_west_config()?;
+        // The root file first: gc removes data directories that have none.
         let exe = std::env::current_exe().map_err(ZemError::io("zem"))?;
         session.data.prepare(&exe)?;
+        session.write_west_config()?;
         // Only guides cleanup: never fail a command over it.
         let _ = uses::record(
             &session.home,
@@ -71,16 +69,13 @@ impl Session {
 
     /// The environment for tools zem launches and for the user's shell (`zem env`).
     pub fn env(&self) -> EnvBuilder {
-        zem_env(
-            &EnvLocations {
-                home: &self.home,
-                venv_dir: &self.installed.vdir.venv(),
-                zephyr_base: Some(&self.installed.zephyr_base),
-                sdk_dir: Some(&self.installed.sdk_dir(&self.home)),
-                west_config: Some(&self.west_config_path()),
-            },
-            &EnvConfig::default(),
-        )
+        zem_env(&EnvLocations {
+            home: &self.home,
+            venv_dir: &self.installed.vdir.venv(),
+            zephyr_base: Some(&self.installed.zephyr_base),
+            sdk_dir: Some(&self.installed.sdk_dir(&self.home)),
+            west_config: Some(&self.west_config_path()),
+        })
     }
 
     pub fn west(&self) -> PathBuf {
@@ -146,40 +141,5 @@ impl Session {
     pub fn resolve_program(&self, env: &EnvBuilder, program: &str) -> Result<PathBuf> {
         env.which(program)
             .ok_or_else(|| ZemError::CommandNotFound(program.to_string()))
-    }
-}
-
-/// zem 0.5's check of a synced project (used by `zem doctor` until the project mode goes).
-pub fn check(state: &ProjectState, loaded: &LoadedConfig, home: &ZemHome) -> Result<()> {
-    let stale = |reason: String| Err(ZemError::NotSynced { reason });
-    if state.schema != STATE_SCHEMA {
-        return stale("the project state was written by an incompatible zem version".into());
-    }
-    if state.config_hash != loaded.content_hash {
-        return stale("zem.toml or west.yml changed since the last sync".into());
-    }
-    if state.zem_home != home.root() {
-        return stale(format!(
-            "the project was synced with ZEM_HOME={}, but ZEM_HOME is now {}",
-            state.zem_home.display(),
-            home.root().display()
-        ));
-    }
-    let sdk = &state.sdk;
-    let mut required = vec![
-        state.zephyr_base.clone(),
-        platform::venv_python(&state.venv.path),
-        crate::store::venv::west_bin(&state.venv.path),
-    ];
-    required.extend(state.modules.values().cloned());
-    required.extend(
-        state
-            .toolchains()
-            .into_iter()
-            .map(|tc| sdk::toolchain_gcc(&sdk.path, tc)),
-    );
-    match required.iter().find(|p| !p.exists()) {
-        Some(missing) => stale(format!("{} is missing", missing.display())),
-        None => Ok(()),
     }
 }

@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::ZephyrVersion;
-use crate::config::{DEFAULT_PYTHON_VERSION, EnvConfig, SdkVersion};
 use crate::env::{EnvBuilder, EnvLocations, zem_env};
 use crate::error::{Result, ZemError};
 use crate::fsutil;
@@ -24,8 +23,8 @@ use crate::process::Runner;
 use crate::progress::Steps;
 use crate::store::sdk::{self, SdkStore};
 use crate::store::uv::{self, UV_VERSION};
-use crate::store::venv::{self, Builder, REQUIREMENTS, WEST_REQUIREMENT};
-use crate::store::workspace::{Source, WorkspaceStore};
+use crate::store::venv::{self, Builder, DEFAULT_PYTHON_VERSION, REQUIREMENTS, WEST_REQUIREMENT};
+use crate::store::workspace::WorkspaceStore;
 use crate::store::{self as stores, FileLock, gc};
 use crate::tools;
 
@@ -123,7 +122,7 @@ impl VersionDir {
 
     /// Unmarks the install first, so an environment a failed removal leaves behind never
     /// counts as installed.
-    fn discard(&self, home: &ZemHome) -> Result<()> {
+    pub fn discard(&self, home: &ZemHome) -> Result<()> {
         match std::fs::remove_file(self.state_path()) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -171,17 +170,14 @@ pub fn render_manifest(revision: &str, hals: &[String]) -> String {
 
 /// The isolated environment for commands run on behalf of the version's venv.
 pub fn tool_env(home: &ZemHome, venv_dir: &Path) -> EnvBuilder {
-    zem_env(
-        &EnvLocations {
-            home,
-            venv_dir,
-            zephyr_base: None,
-            sdk_dir: None,
-            west_config: None,
-        },
-        &EnvConfig::default(),
-    )
-    .without_git_repository(&[])
+    zem_env(&EnvLocations {
+        home,
+        venv_dir,
+        zephyr_base: None,
+        sdk_dir: None,
+        west_config: None,
+    })
+    .without_git_repository()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,12 +257,8 @@ fn install_steps(
         west: &west,
         env: &env,
         runner: &runner,
-        checkouts: None,
     }
-    .ensure(
-        Source::Frozen(&render_manifest(&vdir.version.to_string(), &[])),
-        false,
-    )?;
+    .ensure(&render_manifest(&vdir.version.to_string(), &[]))?;
     let zephyr_commit = ws
         .projects
         .get(ZEPHYR_PROJECT)
@@ -291,7 +283,7 @@ fn install_steps(
     let freeze = builder.freeze(&venv_dir)?;
     steps.done(format!("installed {} packages", freeze.len()));
 
-    let sdk_version = sdk::resolve_version(&SdkVersion::Auto, &ws.zephyr_base)?;
+    let sdk_version = sdk::resolve_version(&ws.zephyr_base)?;
     steps.begin(&format!("Zephyr SDK {sdk_version}"));
     let out = SdkStore {
         home,
@@ -359,18 +351,6 @@ pub fn uninstall(home: &ZemHome, version: &ZephyrVersion) -> Result<()> {
     vdir.discard(home)
 }
 
-/// Every version directory with a complete install, with its state.
-pub fn installed_states(home: &ZemHome) -> Vec<(VersionDir, VersionState)> {
-    super::installed(home)
-        .into_iter()
-        .filter_map(|v| {
-            let vdir = VersionDir::new(home, &v);
-            let state = vdir.read_state().ok().flatten()?;
-            Some((vdir, state))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,7 +371,6 @@ mod tests {
         write(r#"{"schema": 2, "complete": true}"#);
         assert!(vdir.read_state().is_err());
         assert!(super::super::is_installed(&home, &v));
-        assert!(installed_states(&home).is_empty());
         // Unparsable: not installed.
         write("{");
         assert!(!super::super::is_installed(&home, &v));
@@ -413,16 +392,18 @@ mod tests {
             empty.contains("west-commands: scripts/west-commands.yml"),
             "{empty}"
         );
-        let parsed =
-            crate::manifest::ProjectManifest::parse(Path::new("west.yml"), &empty).unwrap();
-        assert_eq!(parsed.projects()[0].name, "zephyr");
+        let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(&empty).unwrap();
+        assert_eq!(
+            parsed["manifest"]["projects"][0]["name"].as_str(),
+            Some("zephyr")
+        );
 
         let with = render_manifest("v4.2.0", &["hal_espressif".to_string()]);
         assert!(
             with.contains("import:\n        name-allowlist:\n          - hal_espressif\n"),
             "{with}"
         );
-        crate::manifest::ProjectManifest::parse(Path::new("west.yml"), &with).unwrap();
+        serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&with).unwrap();
     }
 
     #[test]

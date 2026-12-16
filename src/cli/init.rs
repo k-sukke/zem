@@ -1,3 +1,5 @@
+//! `zem init`: a hello world app pinned to a Zephyr version.
+
 use std::fs;
 use std::io::IsTerminal;
 use std::path::Path;
@@ -5,66 +7,67 @@ use std::process::ExitCode;
 
 use clap::Args;
 use console::style;
-use dialoguer::{Input, Select, theme::ColorfulTheme};
+use dialoguer::{Input, theme::ColorfulTheme};
 
 use super::Context;
-use crate::board::{ResolvedTarget, board_yml};
-use crate::config::{self, CONFIG_FILE_NAME, InitParams, Isolation, MANIFEST_FILE_NAME};
-use crate::env::EnvBuilder;
 use crate::error::{Result, ZemError};
 use crate::home::ZemHome;
-use crate::manifest::template as west_template;
-use crate::process::Runner;
 use crate::project;
-use crate::store::zephyr_index;
-use crate::vendor;
+use crate::version::{self, VERSION_FILE};
 
-pub const DEFAULT_ZEPHYR_VERSION: &str = "v4.2.0";
 const GITIGNORE_ENTRIES: &[&str] = &["build/"];
 
 #[derive(Debug, Args)]
 pub struct InitArgs {
+    /// Zephyr version, as `zem use` takes it (default: the newest release)
+    pub version: Option<String>,
+
     /// Name of the hello world app's CMake project (defaults to the directory name)
     #[arg(long)]
     pub name: Option<String>,
-
-    /// Zephyr board, e.g. esp32s3_devkitc/esp32s3/procpu or esp32c3_devkitm
-    #[arg(long)]
-    pub board: Option<String>,
-
-    /// Zephyr release tag (v4.0 or later), branch or commit SHA for the new west.yml
-    #[arg(long, value_name = "REV")]
-    pub zephyr_version: Option<String>,
-
-    /// Do not fetch Zephyr's board metadata; the new west.yml then imports no modules
-    #[arg(long)]
-    pub offline: bool,
 
     /// Never prompt; use defaults for anything not given
     #[arg(short = 'y', long)]
     pub yes: bool,
 
-    /// Overwrite an existing zem.toml (west.yml is never overwritten)
+    /// Replace an existing .zephyr-version
     #[arg(long)]
     pub force: bool,
+
+    /// Write the files only; `zem install` sets the version up later
+    #[arg(long)]
+    pub no_install: bool,
+
+    /// Show every command zem runs and its output
+    #[arg(short, long)]
+    pub verbose: bool,
 }
 
 pub fn run(ctx: &Context, args: InitArgs) -> Result<ExitCode> {
     let root = &ctx.cwd;
     fs::create_dir_all(root).map_err(ZemError::io(root))?;
     project::ensure_not_home(root)?;
+    let root = crate::platform::canonicalize(root).map_err(ZemError::io(root))?;
+    let root = root.as_path();
 
-    let path = root.join(CONFIG_FILE_NAME);
+    let path = root.join(VERSION_FILE);
     if path.exists() && !args.force {
         return Err(ZemError::AlreadyExists(path));
     }
-    let west_yml = root.join(MANIFEST_FILE_NAME);
-    let has_manifest = west_yml.exists();
+    if let Some(file) = version::LEGACY_FILES
+        .iter()
+        .map(|n| root.join(n))
+        .find(|p| p.is_file())
+    {
+        return Err(ZemError::LegacyProject {
+            root: root.to_path_buf(),
+            file,
+        });
+    }
 
     let interactive =
         !args.yes && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let theme = ColorfulTheme::default();
-
     let default_name = default_project_name(root);
     let name = match args.name {
         Some(name) => name,
@@ -75,69 +78,23 @@ pub fn run(ctx: &Context, args: InitArgs) -> Result<ExitCode> {
             .map_err(ZemError::Prompt)?,
         None => default_name,
     };
-
-    let board_input = match args.board {
-        Some(board) => board,
-        None if interactive => prompt_board(&theme)?,
-        None => return Err(ZemError::MissingArgument("--board")),
+    let spec = match args.version {
+        Some(spec) => spec,
+        None if interactive => Input::with_theme(&theme)
+            .with_prompt("Zephyr version (4.2, v4.2.0, latest, ...)")
+            .default("latest".to_string())
+            .interact_text()
+            .map_err(ZemError::Prompt)?,
+        None => "latest".to_string(),
     };
-    let board = board_input.trim();
 
-    // An existing west.yml (an existing west project adopting zem) stays as it is.
-    let mut manifest_text = None;
-    let mut target = None;
-    if has_manifest && args.zephyr_version.is_some() {
-        eprintln!(
-            "{} --zephyr-version is ignored: {} exists and names Zephyr's revision",
-            style("warning:").yellow().bold(),
-            MANIFEST_FILE_NAME
-        );
-    }
-    if !has_manifest {
-        let zephyr_version = match args.zephyr_version {
-            Some(v) => v,
-            None if interactive => Input::with_theme(&theme)
-                .with_prompt("Zephyr version")
-                .default(DEFAULT_ZEPHYR_VERSION.to_string())
-                .interact_text()
-                .map_err(ZemError::Prompt)?,
-            None => DEFAULT_ZEPHYR_VERSION.to_string(),
-        };
-        let zephyr_version = zephyr_version.trim().to_string();
-        config::check_zephyr_revision(&zephyr_version).map_err(|problem| {
-            ZemError::ConfigInvalid {
-                problems: vec![problem],
-            }
-        })?;
-        target = if args.offline {
-            None
-        } else {
-            lookup_board(root, board, &zephyr_version)
-        };
-        let modules = target.as_ref().map(|t| t.hal_modules.clone());
-        manifest_text = Some(west_template::render(&zephyr_version, modules.as_deref()));
-    }
-    let text = config::render(&InitParams { board });
-    let parsed = config::parse(&path, &text)?;
-    config::validate(&parsed)?;
-
-    fs::write(&path, &text).map_err(ZemError::io(&path))?;
-    if let Some(manifest) = &manifest_text {
-        fs::write(&west_yml, manifest).map_err(ZemError::io(&west_yml))?;
-    }
-    update_gitignore(root, GITIGNORE_ENTRIES)?;
+    let home = ZemHome::resolve()?;
+    let version = super::version::pick(&home, spec.trim())?;
     let scaffolded = scaffold_app(root, &name)?;
+    version::write_file(&path, &version)?;
+    update_gitignore(root, GITIGNORE_ENTRIES)?;
+    let _ = crate::store::uses::record(&home, root, &version.to_string());
 
-    println!("{} {}", style("Created").green().bold(), path.display());
-    if manifest_text.is_some() {
-        println!("{} {}", style("Created").green().bold(), west_yml.display());
-    } else {
-        println!(
-            "{} {} (kept as it is)",
-            style("Using").green().bold(),
-            west_yml.display()
-        );
-    }
     if scaffolded {
         println!(
             "{} hello world app in {}",
@@ -145,97 +102,23 @@ pub fn run(ctx: &Context, args: InitArgs) -> Result<ExitCode> {
             root.display()
         );
     }
-    match &target {
-        Some(t) => println!(
-            "  board    {} ({} / {})\n  modules  {}",
-            t.board,
-            t.soc,
-            t.arch,
-            if t.hal_modules.is_empty() {
-                "none".to_string()
-            } else {
-                t.hal_modules.join(", ")
-            }
-        ),
-        None => println!(
-            "  board  {board}\n  target looked up in the Zephyr tree by `zem sync` (supported SoCs: {})",
-            vendor::supported()
-        ),
+    println!("{} {version} → {}", style("✓").green(), path.display());
+    if args.no_install {
+        println!("\nNext: run {} to set it up.", style("zem install").cyan());
+        return Ok(ExitCode::SUCCESS);
     }
-    if !has_manifest && target.is_none() && !args.offline {
+    super::version::install(&home, &version, args.verbose).inspect_err(|_| {
         eprintln!(
-            "{} west.yml imports no modules of Zephyr; add the board's HAL to it before `zem sync`",
-            style("warning:").yellow().bold()
+            "{} {version} is pinned in {} but not installed; `zem install` retries",
+            style("note:").bold(),
+            path.display()
         );
-    }
+    })?;
     println!(
-        "\nNext: run {} to set up the environment.",
-        style("zem sync").cyan()
+        "\nNext: {} (zem fetches what the board needs first)",
+        style("zem west build -b <board>").cyan()
     );
     Ok(ExitCode::SUCCESS)
-}
-
-/// Resolve `board` in Zephyr's board metadata at `revision`, to learn its modules. Any failure
-/// (offline, unknown board, unsupported SoC) is a warning: sync resolves the board again.
-fn lookup_board(root: &Path, board: &str, revision: &str) -> Option<ResolvedTarget> {
-    let warn = |what: String| {
-        eprintln!("{} {what}", style("warning:").yellow().bold());
-        None
-    };
-    let home = match ZemHome::resolve() {
-        Ok(home) => home,
-        Err(e) => return warn(format!("cannot look up the board: {e}")),
-    };
-    eprintln!(
-        "{} {board} in Zephyr {revision}",
-        style("Looking up").cyan().bold()
-    );
-    let mut env = EnvBuilder::from_current();
-    env.sanitize(&[], Isolation::Denylist);
-    let env = env.without_git_repository(&[]);
-    let (index, _index_lock) = match Runner::new(None, false).and_then(|runner| {
-        zephyr_index::ensure(&home, &env, &runner, &west_template::zephyr_url(), revision)
-    }) {
-        // Held until the board is resolved.
-        Ok(index) => index,
-        Err(e) => {
-            return warn(format!(
-                "could not fetch Zephyr {revision}'s board metadata: {e}"
-            ));
-        }
-    };
-    let roots: Vec<_> = board_yml::defines_boards(root)
-        .then(|| root.to_path_buf())
-        .into_iter()
-        .collect();
-    match board_yml::resolve(&index, &roots, board, revision) {
-        Ok(target) => Some(target),
-        Err(e) => warn(format!("{e}")),
-    }
-}
-
-fn prompt_board(theme: &ColorfulTheme) -> Result<String> {
-    let boards: Vec<_> = vendor::known_boards().collect();
-    let mut items: Vec<String> = boards
-        .iter()
-        .map(|b| format!("{:<20} {}", b.name, b.description))
-        .collect();
-    items.push("Other (type a board name)".to_string());
-
-    let choice = Select::with_theme(theme)
-        .with_prompt("Target board")
-        .items(&items)
-        .default(0)
-        .interact()
-        .map_err(ZemError::Prompt)?;
-
-    match boards.get(choice) {
-        Some(board) => Ok(board.name.to_string()),
-        None => Input::with_theme(theme)
-            .with_prompt("Board name")
-            .interact_text()
-            .map_err(ZemError::Prompt),
-    }
 }
 
 fn default_project_name(root: &Path) -> String {
@@ -264,7 +147,7 @@ fn scaffold_app(app_dir: &Path, name: &str) -> Result<bool> {
     if app_dir.join("CMakeLists.txt").exists() {
         return Ok(false);
     }
-    for (rel, contents) in config::app_template::files(name) {
+    for (rel, contents) in super::app_template::files(name) {
         let file = app_dir.join(rel);
         if file.exists() {
             continue;

@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::config::SdkVersion;
 use crate::error::{Result, ZemError};
 use crate::fsutil;
 use crate::home::ZemHome;
@@ -22,16 +21,11 @@ use crate::store::{StagedDir, lock};
 pub const RELEASE_BASE: &str = "https://github.com/zephyrproject-rtos/sdk-ng/releases/download";
 pub const SDK_VERSION_FILE: &str = "SDK_VERSION";
 
-/// `[sdk].version`, or the `SDK_VERSION` file of the Zephyr checkout for `auto`.
-pub fn resolve_version(cfg: &SdkVersion, zephyr_base: &Path) -> Result<String> {
-    match cfg {
-        SdkVersion::Exact(v) => Ok(v.clone()),
-        SdkVersion::Auto => {
-            let path = zephyr_base.join(SDK_VERSION_FILE);
-            let text = fs::read_to_string(&path).map_err(ZemError::io(&path))?;
-            Ok(text.trim().trim_start_matches('v').to_string())
-        }
-    }
+/// The SDK the Zephyr checkout asks for, from its `SDK_VERSION` file.
+pub fn resolve_version(zephyr_base: &Path) -> Result<String> {
+    let path = zephyr_base.join(SDK_VERSION_FILE);
+    let text = fs::read_to_string(&path).map_err(ZemError::io(&path))?;
+    Ok(text.trim().trim_start_matches('v').to_string())
 }
 
 /// Where the SDK keeps its GNU toolchains: `TOOLCHAIN_HOME` of the SDK's GNU cmake, picked as
@@ -355,17 +349,10 @@ mod tests {
     }
 
     #[test]
-    fn version_from_config_or_zephyr() {
+    fn version_from_zephyr() {
         let tmp = tempfile::tempdir().unwrap();
-        fs::write(tmp.path().join(SDK_VERSION_FILE), "0.17.2\n").unwrap();
-        assert_eq!(
-            resolve_version(&SdkVersion::Auto, tmp.path()).unwrap(),
-            "0.17.2"
-        );
-        assert_eq!(
-            resolve_version(&SdkVersion::from("v0.17.4".to_string()), tmp.path()).unwrap(),
-            "0.17.4"
-        );
+        fs::write(tmp.path().join(SDK_VERSION_FILE), "v0.17.2\n").unwrap();
+        assert_eq!(resolve_version(tmp.path()).unwrap(), "0.17.2");
     }
 
     #[test]

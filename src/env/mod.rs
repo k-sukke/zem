@@ -5,11 +5,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub use sanitize::{
-    GIT_REPOSITORY_VARS, is_denied, is_polluting_path_entry, is_python_env_bin, is_strict_allowed,
-};
+pub use sanitize::{GIT_REPOSITORY_VARS, is_denied, is_polluting_path_entry, is_python_env_bin};
 
-use crate::config::{EnvConfig, Isolation};
 use crate::home::ZemHome;
 use crate::platform;
 
@@ -89,27 +86,14 @@ impl EnvBuilder {
     }
 
     /// Drop variables from vendor SDKs (ESP-IDF, ...), other Zephyr and Python setups and their
-    /// PATH entries. In strict mode, also drop everything outside the platform allowlist.
-    pub fn sanitize(&mut self, passthrough: &[String], isolation: Isolation) {
+    /// PATH entries.
+    pub fn sanitize(&mut self) {
         let foreign_prefixes: Vec<PathBuf> = ["VIRTUAL_ENV", "CONDA_PREFIX"]
             .iter()
             .filter_map(|k| self.get(k).filter(|v| !v.is_empty()).map(PathBuf::from))
             .collect();
 
-        let kept = |k: &OsStr| {
-            passthrough
-                .iter()
-                .any(|p| platform::env_key_eq(k, OsStr::new(p)))
-        };
-        self.vars.retain(|(k, _)| {
-            kept(k)
-                || match isolation {
-                    Isolation::Denylist => !is_denied(k),
-                    Isolation::Strict => {
-                        platform::env_key_eq(k, OsStr::new(PATH)) || is_strict_allowed(k)
-                    }
-                }
-        });
+        self.vars.retain(|(k, _)| !is_denied(k));
 
         let entries = self
             .path_entries()
@@ -119,16 +103,11 @@ impl EnvBuilder {
         self.set_path_entries(entries);
     }
 
-    /// Drop the variables that point git at another repository (`GIT_DIR`, ...) but those in
-    /// `passthrough`, for commands that run git on the workspace.
-    pub fn without_git_repository(mut self, passthrough: &[String]) -> Self {
+    /// Drop the variables that point git at another repository (`GIT_DIR`, ...), for commands
+    /// that run git on the workspace.
+    pub fn without_git_repository(mut self) -> Self {
         for key in GIT_REPOSITORY_VARS {
-            if !passthrough
-                .iter()
-                .any(|p| platform::env_key_eq(OsStr::new(p), OsStr::new(key)))
-            {
-                self.remove(key);
-            }
+            self.remove(key);
         }
         self
     }
@@ -179,18 +158,18 @@ pub struct EnvLocations<'a> {
     pub venv_dir: &'a Path,
     pub zephyr_base: Option<&'a Path>,
     pub sdk_dir: Option<&'a Path>,
-    /// The project's west configuration. `zem sync` leaves it unset so west manages the shared
-    /// workspace with its own `.west/config`.
+    /// The project's west configuration. Installs leave it unset so west manages the
+    /// version's workspace with its own `.west/config`.
     pub west_config: Option<&'a Path>,
 }
 
-pub fn zem_env(locations: &EnvLocations<'_>, config: &EnvConfig) -> EnvBuilder {
-    zem_env_from(EnvBuilder::from_current(), locations, config)
+pub fn zem_env(locations: &EnvLocations<'_>) -> EnvBuilder {
+    zem_env_from(EnvBuilder::from_current(), locations)
 }
 
-pub fn zem_env_from(mut env: EnvBuilder, loc: &EnvLocations<'_>, config: &EnvConfig) -> EnvBuilder {
+pub fn zem_env_from(mut env: EnvBuilder, loc: &EnvLocations<'_>) -> EnvBuilder {
     let home = loc.home;
-    env.sanitize(&config.passthrough, config.isolation);
+    env.sanitize();
     env.prepend_path(&platform::venv_bin_dir(loc.venv_dir));
     env.append_pathext(platform::script_pathext(), platform::default_pathext());
 
@@ -212,9 +191,6 @@ pub fn zem_env_from(mut env: EnvBuilder, loc: &EnvLocations<'_>, config: &EnvCon
     }
     if let Some(west_config) = loc.west_config {
         env.set("WEST_CONFIG_LOCAL", west_config);
-    }
-    for (k, v) in &config.set {
-        env.set(k, v);
     }
     env
 }
@@ -246,7 +222,7 @@ mod tests {
     #[test]
     fn sanitize_removes_foreign_setups() {
         let mut env = polluted();
-        env.sanitize(&[], Isolation::Denylist);
+        env.sanitize();
         for gone in ["IDF_PATH", "ZEPHYR_BASE", "VIRTUAL_ENV", "PIP_INDEX_URL"] {
             assert!(env.get(gone).is_none(), "{gone} should be removed");
         }
@@ -273,36 +249,10 @@ mod tests {
     }
 
     #[test]
-    fn passthrough_keeps_variables() {
-        let mut env = polluted();
-        env.sanitize(&["PIP_INDEX_URL".to_string()], Isolation::Denylist);
-        assert!(env.get("PIP_INDEX_URL").is_some());
-    }
-
-    #[test]
-    fn strict_keeps_only_allowlist_path_and_passthrough() {
-        let mut env = polluted();
-        env.set("EDITOR", "vim");
-        env.set("MY_TOKEN", "t");
-        env.sanitize(&["MY_TOKEN".to_string()], Isolation::Strict);
-        for (key, _) in env.vars() {
-            assert!(
-                key == "PATH" || key == "MY_TOKEN" || is_strict_allowed(key),
-                "{key:?}"
-            );
-        }
-        assert!(env.get("MY_TOKEN").is_some() && env.get("HTTPS_PROXY").is_some());
-        assert!(env.get("EDITOR").is_none() && env.get("IDF_PATH").is_none());
-        assert_eq!(env.path_entries(), [PathBuf::from("/usr/bin")]);
-    }
-
-    #[test]
     fn zem_env_points_at_zem_locations() {
         let home = ZemHome::new(PathBuf::from("/zh"));
         let venv = PathBuf::from("/zh/venvs/py3.12-x");
         let base = PathBuf::from("/zh/workspaces/w/zephyr");
-        let mut config = EnvConfig::default();
-        config.set.insert("FOO".into(), "bar".into());
         let env = zem_env_from(
             polluted(),
             &EnvLocations {
@@ -312,13 +262,11 @@ mod tests {
                 sdk_dir: None,
                 west_config: None,
             },
-            &config,
         );
         assert_eq!(env.path_entries()[0], platform::venv_bin_dir(&venv));
         assert!(env.get("WEST_CONFIG_LOCAL").is_none());
         assert_eq!(env.get("ZEPHYR_BASE"), Some(base.as_os_str()));
         assert_eq!(env.get("VIRTUAL_ENV"), Some(venv.as_os_str()));
-        assert_eq!(env.get("FOO"), Some(OsStr::new("bar")));
         assert!(env.get("ZEPHYR_SDK_INSTALL_DIR").is_none());
         assert!(env.get("IDF_PATH").is_none());
         // Only Windows adds extensions (`.PY`), so west runners find `esptool.py`.

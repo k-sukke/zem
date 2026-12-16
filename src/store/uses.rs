@@ -59,6 +59,8 @@ pub fn load(home: &ZemHome) -> ProjectUses {
 
 /// Records that `root` uses `version` now.
 pub fn record(home: &ZemHome, root: &Path, version: &str) -> Result<()> {
+    // One key per folder, however it was reached (as gc and uninstall compare them).
+    let root = crate::platform::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let key = root.to_string_lossy().into_owned();
     let now = now();
     let fresh = |uses: &ProjectUses| {

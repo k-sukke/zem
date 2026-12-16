@@ -1,12 +1,12 @@
 use std::path::Path;
 
 use super::{Check, Report, Status};
-use crate::config::{self, LoadedConfig};
 use crate::home::ZemHome;
 use crate::platform::{self, Os, SerialAccess};
 use crate::store::uv::UV_VERSION;
-use crate::tools::{self, MIN_CMAKE, Probe, ToolSpec};
-use crate::{serial, session, sync, vendor};
+use crate::tools::{self, Probe, ToolSpec};
+use crate::version::{self, Found, boards::Installed};
+use crate::{serial, vendor};
 
 /// Besides these, every vendor profile adds the notable variables of its own SDK.
 const CONFLICTING_VARS: &[&str] = &[
@@ -22,20 +22,15 @@ const CONFLICTING_VARS: &[&str] = &[
 const SYNCED_FOLDER_MARKERS: &[&str] = &["mobile documents", "onedrive", "dropbox", "google drive"];
 
 pub fn collect(cwd: &Path) -> Report {
-    let project = config::load(cwd);
-    let venv_build_tools = project
-        .as_ref()
-        .map(|p| p.config.python.build_tools == crate::config::BuildTools::Venv)
-        .unwrap_or(true);
     let home = ZemHome::resolve().ok();
 
     Report {
         sections: vec![
             ("Host", host_checks()),
             ("Required tools", required_tool_checks(home.as_ref())),
-            ("Build tools", build_tool_checks(venv_build_tools)),
+            ("Build tools", build_tool_checks()),
             ("Environment", environment_checks()),
-            ("Project", project_checks(project)),
+            ("Project", project_checks(cwd)),
             ("Flash", flash_checks(cwd)),
         ],
     }
@@ -68,7 +63,7 @@ fn host_checks() -> Vec<Check> {
             Status::Warn,
             "OS",
             format!(
-                "{} ({}): sync/build/flash are not supported",
+                "{} ({}): install/build/flash are not supported",
                 os.name(),
                 platform::arch_name()
             ),
@@ -171,38 +166,18 @@ fn required_tool_checks(home: Option<&ZemHome>) -> Vec<Check> {
         None => Check::new(
             Status::Info,
             "uv",
-            format!("{UV_VERSION} will be downloaded by `zem sync`"),
+            format!("{UV_VERSION} will be downloaded by `zem install`"),
         ),
     };
     vec![git, uv]
 }
 
-fn build_tool_checks(venv_build_tools: bool) -> Vec<Check> {
-    let mut checks = Vec::new();
-    if venv_build_tools {
-        checks.push(Check::new(
-            Status::Info,
-            "cmake, ninja",
-            "installed into the project venv by `zem sync`",
-        ));
-    } else {
-        for (spec, min) in [(tools::CMAKE, Some(MIN_CMAKE)), (tools::NINJA, None)] {
-            let check = match tools::probe(&spec) {
-                Some(p) if min.is_some_and(|m| p.version.is_some_and(|v| v < m)) => missing(
-                    Status::Fail,
-                    &spec,
-                    &format!("{} is older than {}", describe(&p), MIN_CMAKE),
-                ),
-                Some(p) => Check::new(Status::Ok, spec.name, describe(&p)),
-                None => missing(
-                    Status::Fail,
-                    &spec,
-                    "not found (required because [python].build_tools = \"host\")",
-                ),
-            };
-            checks.push(check);
-        }
-    }
+fn build_tool_checks() -> Vec<Check> {
+    let mut checks = vec![Check::new(
+        Status::Info,
+        "cmake, ninja",
+        "installed into each version's venv by `zem install`",
+    )];
 
     checks.push(match tools::probe(&tools::DTC) {
         Some(p) => Check::new(Status::Ok, "dtc", describe(&p)),
@@ -290,191 +265,190 @@ fn environment_checks() -> Vec<Check> {
     checks
 }
 
-fn shell_quote(s: &str) -> String {
-    if !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
-    {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', r"'\''"))
+/// The version this folder uses, and the health of its environment (design §9.4).
+fn project_checks(cwd: &Path) -> Vec<Check> {
+    let home = match ZemHome::resolve() {
+        Ok(home) => home,
+        Err(err) => return vec![Check::new(Status::Fail, "ZEM_HOME", err.to_string())],
+    };
+    let mut checks = Vec::new();
+    match version::find(cwd) {
+        Ok(Found::Legacy { file, .. }) => {
+            return vec![
+                Check::new(
+                    Status::Fail,
+                    "project",
+                    format!("{} is from zem 0.5, which zem no longer reads", file.display()),
+                )
+                .hint(Some(
+                    "run `zem use <version>` to pin a Zephyr version, then delete zem.toml and zem.lock",
+                )),
+            ];
+        }
+        Err(err) => return vec![Check::new(Status::Fail, "version", err.to_string())],
+        Ok(_) => {}
     }
+    let resolved = match version::resolve(cwd, &home) {
+        Ok(Some(resolved)) => resolved,
+        Ok(None) => {
+            return vec![
+                Check::new(Status::Info, "version", "no Zephyr version for this folder").hint(
+                    Some("run `zem init` for a new app, or `zem use <version>` in an existing one"),
+                ),
+            ];
+        }
+        Err(err) => return vec![Check::new(Status::Fail, "version", err.to_string())],
+    };
+    checks.push(Check::new(
+        Status::Ok,
+        "version",
+        format!("{} ({})", resolved.version, resolved.source),
+    ));
+    let installed = match Installed::open(&home, &resolved.version) {
+        Ok(installed) => installed,
+        Err(err) => {
+            checks.push(
+                Check::new(Status::Fail, "environment", err.to_string())
+                    .fix(format!("zem install {}", resolved.version)),
+            );
+            return checks;
+        }
+    };
+    checks.extend(environment_health(&home, &installed));
+    checks.push(writable_check(
+        "project data",
+        &crate::project::data::ProjectData::new(&resolved.root, &home)
+            .map(|d| d.dir().to_path_buf())
+            .unwrap_or_else(|_| home.projects_dir()),
+    ));
+    checks
 }
 
-/// Copies of shared checkouts in the workspace at `workspace` whose tracked files were
-/// changed. Where copies are hard links (Linux, Windows) such a change may reach every
-/// workspace with that commit.
-fn shared_copies_check(workspace: &Path) -> Option<Check> {
-    let copies = crate::store::checkout::linked(workspace);
-    if copies.is_empty() {
-        return None;
-    }
-    let changed: Vec<String> = copies
-        .keys()
-        .filter(|rel| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(workspace.join(rel))
-                .args([
-                    "--no-optional-locks",
-                    "status",
-                    "--porcelain",
-                    "--untracked-files=no",
-                ])
-                .output()
-                .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
-        })
-        .map(|rel| rel.display().to_string())
-        .collect();
-    Some(if changed.is_empty() {
+fn environment_health(home: &ZemHome, installed: &Installed) -> Vec<Check> {
+    let state = &installed.state;
+    let vdir = &installed.vdir;
+    let reinstall = format!(
+        "zem uninstall --force {v} && zem install {v}",
+        v = vdir.version
+    );
+    let mut checks = Vec::new();
+    let python = platform::venv_python(&vdir.venv());
+    let venv_ok = python.is_file() && vdir.west().is_file();
+    checks.push(if venv_ok {
         Check::new(
             Status::Ok,
-            "shared checkouts",
-            format!("{} copies, unchanged", copies.len()),
+            "venv",
+            format!("Python {}, west ({})", state.python, vdir.venv().display()),
+        )
+    } else {
+        Check::new(Status::Fail, "venv", "Python or west is missing").fix(reinstall.clone())
+    });
+    let head = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&installed.zephyr_base)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
+    checks.push(match head {
+        Some(head) if head == state.zephyr_commit => Check::new(
+            Status::Ok,
+            "zephyr",
+            format!(
+                "{} at {}",
+                installed.zephyr_base.display(),
+                &head[..12.min(head.len())]
+            ),
+        ),
+        Some(head) => Check::new(
+            Status::Warn,
+            "zephyr",
+            format!(
+                "checked out at {}, installed at {}",
+                &head[..12.min(head.len())],
+                &state.zephyr_commit[..12.min(state.zephyr_commit.len())]
+            ),
+        )
+        .hint(Some(
+            "the version's workspace was changed by hand; zem builds whatever is checked out",
+        )),
+        None => Check::new(
+            Status::Fail,
+            "zephyr",
+            format!("{} is not a git checkout", installed.zephyr_base.display()),
+        )
+        .fix(reinstall.clone()),
+    });
+    let missing_hals: Vec<&str> = state
+        .hals
+        .iter()
+        .filter(|hal| !installed.hal_dir(hal).is_dir())
+        .map(String::as_str)
+        .collect();
+    checks.push(if missing_hals.is_empty() {
+        Check::new(
+            Status::Ok,
+            "HALs",
+            if state.hals.is_empty() {
+                "none yet (`zem board add` or `zem west build` fetches them)".to_string()
+            } else {
+                state.hals.join(", ")
+            },
+        )
+    } else {
+        Check::new(
+            Status::Fail,
+            "HALs",
+            format!("missing on disk: {}", missing_hals.join(", ")),
+        )
+        .fix(reinstall.clone())
+    });
+    let sdk_dir = installed.sdk_dir(home);
+    let missing_toolchains = crate::store::sdk::missing_toolchains(&sdk_dir, &state.toolchains);
+    checks.push(if !crate::store::sdk::minimal_installed(&sdk_dir) {
+        Check::new(
+            Status::Fail,
+            "SDK",
+            format!("Zephyr SDK {} is missing", state.sdk_version),
+        )
+        .fix(reinstall)
+    } else if missing_toolchains.is_empty() {
+        Check::new(
+            Status::Ok,
+            "SDK",
+            if state.toolchains.is_empty() {
+                format!("{} (no toolchain yet)", state.sdk_version)
+            } else {
+                format!("{}: {}", state.sdk_version, state.toolchains.join(", "))
+            },
         )
     } else {
         Check::new(
             Status::Warn,
-            "shared checkouts",
-            format!("changed in {}: {}", workspace.display(), changed.join(", ")),
+            "SDK",
+            format!("toolchains missing: {}", missing_toolchains.join(", ")),
         )
         .hint(Some(
-            "other projects whose manifests are the same use this workspace, and where copies are \
-             hard links (Linux, Windows) an in-place edit may also reach every workspace at that \
-             commit; keep module changes in your own repository instead",
+            "the next `zem board add` or `zem west build` fetches them again",
         ))
-    })
-}
-
-fn sync_check(plan: &sync::SyncPlan, loaded: &LoadedConfig, home: &ZemHome) -> Check {
-    let result = plan.project.read_state().and_then(|state| match state {
-        Some(state) => session::check(&state, loaded, home).map(|()| Some(state)),
-        None => Ok(None),
     });
-    match result {
-        Ok(Some(state)) => Check::new(
-            Status::Ok,
-            "sync",
-            format!("ready ({} / SDK {})", state.workspace.key, state.sdk.key),
-        ),
-        Ok(None) => Check::new(Status::Info, "sync", "not synced yet").hint(Some("run `zem sync`")),
-        Err(err) => Check::new(Status::Warn, "sync", err.to_string())
-            .hint(Some("run `zem sync`"))
-            .fix(format!(
-                "zem --project-dir {} sync",
-                shell_quote(&plan.project.root().display().to_string())
-            )),
-    }
-}
-
-fn project_checks(project: crate::Result<LoadedConfig>) -> Vec<Check> {
-    let loaded = match project {
-        Ok(loaded) => loaded,
-        Err(crate::ZemError::ConfigNotFound { .. }) => {
-            return vec![
-                Check::new(Status::Info, "zem.toml", "not found")
-                    .hint(Some("run `zem init` in your project directory")),
-            ];
-        }
-        Err(crate::ZemError::ManifestNotFound(_)) => {
-            return vec![
-                Check::new(Status::Fail, "west.yml", "not found next to zem.toml").hint(Some(
-                    "zem takes the project's sources from west.yml: write one at the project root (the README shows a minimal one)",
-                )),
-            ];
-        }
-        Err(err) => return vec![Check::new(Status::Fail, "zem.toml", err.to_string())],
-    };
-
-    let mut checks = vec![Check::new(
-        Status::Ok,
-        "zem.toml",
-        loaded.path.display().to_string(),
-    )];
-    let home = match ZemHome::resolve() {
-        Ok(home) => home,
-        Err(err) => {
-            checks.push(Check::new(Status::Fail, "plan", err.to_string()));
-            return checks;
-        }
-    };
-    match sync::plan(&loaded, &home) {
-        Ok(plan) => {
-            // Only a state synced from this exact zem.toml describes the current board.
-            let synced = plan
-                .project
-                .read_state()
-                .ok()
-                .flatten()
-                .filter(|s| s.config_hash == loaded.content_hash)
-                .map(|s| s.targets);
-            let (board, target) = match synced {
-                Some(targets) => (
-                    targets
-                        .iter()
-                        .map(|t| t.board.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    Some(
-                        targets
-                            .iter()
-                            .map(|t| {
-                                format!("{} / {} → {}", t.soc, t.arch, t.toolchains.join(", "))
-                            })
-                            .collect::<Vec<_>>()
-                            .join("; "),
-                    ),
-                ),
-                None => (plan.boards.join(", "), None),
-            };
-            let zephyr = plan
-                .manifest
-                .projects()
-                .iter()
-                .find(|p| p.name == crate::manifest::ZEPHYR_PROJECT)
-                .map(|p| format!("zephyr {}", p.revision))
-                .unwrap_or_else(|| "zephyr from an imported manifest".to_string());
-            checks.push(Check::new(
-                Status::Ok,
-                "west.yml",
-                match plan.manifest.projects().len() {
-                    1 => format!("{zephyr}, 1 project listed"),
-                    n => format!("{zephyr}, {n} projects listed"),
-                },
-            ));
-            checks.push(Check::new(Status::Ok, "board", board));
-            checks.push(match target {
-                Some(target) => Check::new(Status::Ok, "target", target),
-                None => Check::new(
-                    Status::Info,
-                    "target",
-                    "looked up in the Zephyr tree by `zem sync`",
-                ),
-            });
-            for warning in &plan.warnings {
-                checks.push(Check::new(Status::Warn, "config", warning.clone()));
-            }
-            checks.push(sync_check(&plan, &loaded, &home));
-            if let Some(state) = plan.project.read_state().ok().flatten() {
-                checks.extend(shared_copies_check(&state.workspace.path));
-            }
-        }
-        Err(err @ crate::ZemError::ManifestInvalid { .. }) => {
-            checks.push(Check::new(Status::Fail, "west.yml", err.to_string()))
-        }
-        Err(err) => checks.push(Check::new(Status::Fail, "config", err.to_string())),
-    }
     checks
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fix_commands_quote_arguments() {
-        assert_eq!(shell_quote("/p/app"), "/p/app");
-        assert_eq!(shell_quote(""), "''");
-        assert_eq!(shell_quote("/p/my app"), "'/p/my app'");
+/// Whether zem can write under `dir` (its nearest existing ancestor).
+fn writable_check(label: &str, dir: &Path) -> Check {
+    let existing = dir.ancestors().find(|d| d.exists()).unwrap_or(dir);
+    let probe = existing.join(format!(".zem-doctor-{}", std::process::id()));
+    match std::fs::write(&probe, b"") {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&probe);
+            Check::new(Status::Ok, label, dir.display().to_string())
+        }
+        Err(err) => Check::new(
+            Status::Fail,
+            label,
+            format!("{} is not writable: {err}", existing.display()),
+        ),
     }
 }

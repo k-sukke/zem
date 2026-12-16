@@ -24,7 +24,7 @@ use crate::store::sdk::{self, SdkStore};
 use crate::store::uv;
 use crate::store::venv::{Builder, UNSATISFIABLE};
 use crate::store::workspace::WorkspaceStore;
-use crate::sync::blobs::{self, Accept, Ask, Candidate};
+use crate::version::blobs::{self, Accept, Ask, Candidate};
 
 const LOG_FILE: &str = "boards.log";
 const CONSTRAINTS_FILE: &str = "constraints.txt";
@@ -104,7 +104,7 @@ impl Installed {
     }
 
     /// Where west puts the HAL `hal` (its manifest path), found from the workspace.
-    fn hal_dir(&self, hal: &str) -> PathBuf {
+    pub fn hal_dir(&self, hal: &str) -> PathBuf {
         hal_path(&self.vdir.workspace(), &self.zephyr_base, hal)
     }
 
@@ -252,7 +252,6 @@ pub fn add(
         west: &west,
         env: &env,
         runner: &runner,
-        checkouts: None,
     };
 
     if !needs.hals.is_empty() {

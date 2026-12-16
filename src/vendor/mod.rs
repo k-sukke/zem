@@ -27,8 +27,6 @@ pub struct VendorProfile {
     /// Per-SoC exceptions (toolchain, default cluster, arch fallback). Not every SoC of the
     /// vendor: the vendor of a SoC is whoever owns its `soc/<dir>/`.
     pub socs: &'static [SocInfo],
-    /// Boards `zem init` offers in its list; not every board.
-    pub boards: &'static [KnownBoard],
     /// West projects every target of this vendor builds with.
     pub hal_modules: &'static [&'static str],
     /// Variables set by this vendor's own SDK, removed from zem's child processes.
@@ -66,13 +64,6 @@ pub struct SocInfo {
     /// CPU cluster a board name without one targets, for SoCs with several clusters
     /// (`procpu` on ESP32). The order in soc.yml says nothing about which core is the main one.
     pub default_cpucluster: Option<&'static str>,
-}
-
-/// A board `zem init` offers in its list. Any other Zephyr board can be typed in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KnownBoard {
-    pub name: &'static str,
-    pub description: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,10 +125,6 @@ const fn soc(
     }
 }
 
-const fn board(name: &'static str, description: &'static str) -> KnownBoard {
-    KnownBoard { name, description }
-}
-
 /// The vendor owning `soc/<dir>/` of the Zephyr tree.
 pub fn by_soc_dir(dir: &str) -> Option<&'static VendorProfile> {
     VENDORS.iter().copied().find(|v| v.soc_dir == dir)
@@ -150,10 +137,6 @@ pub fn supported() -> String {
         .map(|v| format!("{} (soc/{})", v.id, v.soc_dir))
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-pub fn known_boards() -> impl Iterator<Item = &'static KnownBoard> {
-    VENDORS.iter().flat_map(|v| v.boards.iter())
 }
 
 /// Variable-name prefixes of every vendor's SDK. Variables of all vendors are removed, not
@@ -194,20 +177,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn soc_and_board_names_are_unique_across_vendors() {
+    fn soc_names_are_unique_across_vendors() {
         let mut socs: Vec<_> = VENDORS
             .iter()
             .flat_map(|v| v.socs)
             .map(|s| s.name)
             .collect();
-        let mut boards: Vec<_> = known_boards().map(|b| b.name).collect();
-        let (n_socs, n_boards) = (socs.len(), boards.len());
+        let n_socs = socs.len();
         socs.sort_unstable();
         socs.dedup();
-        boards.sort_unstable();
-        boards.dedup();
         assert_eq!(socs.len(), n_socs);
-        assert_eq!(boards.len(), n_boards);
     }
 
     #[test]

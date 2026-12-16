@@ -11,8 +11,8 @@
 | 1 | `.zephyr-version`、`zem use` / `current` / `list` | `claude/version-mode-1`（段階 0 の上） | #44 |
 | 2 | `zem install` / `uninstall` | `claude/version-mode-2`（段階 1 の上） | #45 |
 | 3 | `zem board add` / `list` | `claude/version-mode-3`（段階 2 の上） | #46 |
-| 4 | プロジェクトのデータの移動、`Session`、`zem west` の不足検出 | `claude/version-mode-4`（段階 3 の上） | 作業中 |
-| 5 | 旧方式の削除、`init`、gc / doctor、README、0.6.0 | | 未着手 |
+| 4 | プロジェクトのデータの移動、`Session`、`zem west` の不足検出 | `claude/version-mode-4`（段階 3 の上） | #47 |
+| 5 | 旧方式の削除、`init`、gc / doctor、README、0.6.0 | `claude/version-mode-5`（段階 4 の上） | #48 |
 
 ## 計画との差分
 
@@ -161,7 +161,41 @@
 使用を記録する。プロジェクトの `boards/` は `.zephyr-version` のあるフォルダだけ。west-config の見出しから zem.toml を消した。
 
 確認: `zem west build -b xiao_esp32c3 -s hello`（実ネットワークで入れた v4.2.2）が通った。`fpb_ra6e2` は、端末なしでは
-`zem board add fpb_ra6e2 --accept-blobs` を案内して止まり、疑似端末で `y` → hal_renesas 取得 → blob を聞く（`n`）→ ビルド成功。
+`zem board add fpb_ra6e2` を案内して止まり、疑似端末で `y` → hal_renesas 取得 → blob を聞く（`n`）→ ビルド成功。
+
+## 段階 5 で決めたこと
+
+- 旧方式のコードを削除した: `zem.toml`（`src/config/`）、`zem.lock`、`zem sync`（`src/sync/`）、プロジェクトの west.yml の解決、
+  ワークスペースと venv のキー、`checkouts/` の共有、`registry`（`projects.json`）、`zem init` のボード索引
+  （`cache/zephyr-index`）、`[env]` の strict 隔離（allowlist）。blob の同意は `src/version/blobs.rs` に移した。
+  hello world のひな形は `src/cli/app_template.rs`。
+- `zem init [VERSION]`: ひな形（`CMakeLists.txt` が無いときだけ）と `.zephyr-version` を書き、そのバージョンを入れる
+  （`--no-install` で入れない）。ボードは聞かない。既に `.zephyr-version` があれば `--force` が要る。旧方式のファイルがあれば
+  `LegacyProject` で止める。`.gitignore` には `build/` だけを足す。次の一歩は `zem west build -b <board>`。
+- `zem cache gc`:
+  - バージョンの使用者は、グローバル既定・このシェルの `ZEM_ZEPHYR_VERSION`・登録簿のプロジェクトのうち今の
+    `.zephyr-version` がそれを指すもの。
+  - SDK と toolchain は、使用者のいるバージョンが使うものだけ残す。読めない（別リリースの）state のバージョンがあれば SDK を全部残す。
+  - 消えたプロジェクト（`root` が無い）のデータと登録を消す（dry-run では登録を消さない）。
+  - 入れかけのバージョン（state が不完全）、SDK の展開途中、旧方式の残り（`workspaces/`、`venvs/`、`checkouts/`、
+    `cache/zephyr-index`、`tools/west`、`projects.json`）を消す。
+  - 使用中（ロック中）のバージョンがあれば、そのバージョンと SDK を全部残す。
+  - 別のシェルの `ZEM_ZEPHYR_VERSION` だけで使っているバージョンは分からないので、消したときに注記を出す。
+- `zem doctor` の Project 節: バージョンとその出所、venv（Python・west）、Zephyr の HEAD と `state.zephyr_commit`、HAL、SDK と
+  toolchain、プロジェクトのデータの書き込み可否。旧方式のファイルは Fail。Build tools 節は cmake / ninja を venv のものとして
+  案内だけにした（`[python].build_tools = "host"` が無くなったため）。
+- `NotInZephyr` のヘルプは `zem board list --all <name>` と、HAL だけが定義するボードは未対応であることを案内する。
+- バージョン番号は上げない（これまでどおり `cargo release minor` が main で上げる）。CHANGELOG に `## 0.6.0` を書いた。
+- README は英語で書き直した（0.5 からの移行の節、既知の制限に「自前の west.yml は使えない」「`segger` など SoC の HAL 以外の
+  モジュールはまだ取れない」）。
+- e2e（`tests/e2e.rs`、`--ignored`）は `init` → `board add --accept-blobs` → `west build -b` に書き換えた。未実行。
+
+レビュー後の修正: クローンしたばかりで zem がまだ記録していないプロジェクトのバージョンを gc が消していたので、`zem install`
+（引数なし）と `zem cache gc` / `list` も、実行したフォルダのプロジェクトを記録する。記録のルートは正規化する。gc がロックを
+取った後に現れたバージョンがあれば SDK と toolchain を消さない。`Session::prepare` は root ファイルを west-config より先に書く
+（gc が書きかけのデータディレクトリを消さない）。`zem init` のボード一覧（`KnownBoard`）など使われなくなったコードを消した。
+README と CHANGELOG に、`[env]`・`build_tools = "host"`・`[python].requirements` が無くなったこと、0.5 の残りを消す前の
+`--dry-run` を書いた。
 
 ## 未解決事項
 
@@ -172,4 +206,5 @@
 - `checkouts/` の共有を続けるか（提案: やめる）
 - `zem west` などで、バージョンが未インストールのときの挙動（段階 4 で仮決め: エラーで `zem install` を案内）
 - `zem west build` の確認で、新しい HAL の blob をどう聞くか（段階 4 で仮決め: 取得後にモジュールごと）
-- 段階 3・4 の実機確認
+- 段階 3〜5 の実機確認（macOS・Windows 11 ARM・Ubuntu 24.04 の XIAO ESP32C3）と e2e の実行
+- `segger`（RTT）など、SoC の HAL 以外のモジュールを足す方法（提案: 次のリリースで `zem board add` か別のコマンド）

@@ -1,3 +1,4 @@
+mod app_template;
 mod board;
 pub mod build_board;
 mod cache;
@@ -6,7 +7,6 @@ mod env;
 mod exec;
 mod init;
 mod provision;
-mod sync;
 mod version;
 
 use std::path::PathBuf;
@@ -29,10 +29,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Create zem.toml for a new project
+    /// Create a hello world app pinned to a Zephyr version (.zephyr-version)
     Init(init::InitArgs),
-    /// Prepare the Zephyr workspace, Python environment and toolchain
-    Sync(sync::SyncArgs),
     /// Run west (build, flash, debug, ...) in the project root inside the isolated
     /// environment of the project's Zephyr version; `build` first fetches what the board needs
     #[command(disable_help_flag = true)]
@@ -75,12 +73,11 @@ pub fn run() -> Result<ExitCode> {
 
     match cli.command {
         Command::Init(args) => init::run(&ctx, args),
-        Command::Sync(args) => sync::run(&ctx, args),
         Command::West(args) => exec::west(&ctx, args),
         Command::Env(args) => env::run(&ctx, args),
         Command::Run(args) => exec::run(&ctx, args),
         Command::Shell(args) => exec::shell(&ctx, args),
-        Command::Cache(args) => cache::run(args),
+        Command::Cache(args) => cache::run(&ctx, args),
         Command::Doctor(args) => doctor::run(&ctx, args),
         Command::Use(args) => version::use_version(&ctx, args),
         Command::Current(args) => version::current(&ctx, args),
