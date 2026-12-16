@@ -22,6 +22,7 @@ impl Sandbox {
         let mut cmd = Command::cargo_bin("zem").unwrap();
         cmd.current_dir(self.project.path())
             .env("ZEM_HOME", self.zem_home.path())
+            .env_remove("ZEM_ZEPHYR_VERSION")
             .env("NO_COLOR", "1");
         cmd
     }
@@ -977,4 +978,211 @@ fn doctor_runs_without_project() {
         .assert()
         .stdout(predicate::str::contains("ZEM_HOME"))
         .stdout(predicate::str::contains("zem init"));
+}
+
+mod versions {
+    use super::*;
+
+    const SHA: &str = "413b789deb391d3a37d06b463288a5fe765ee57e";
+
+    /// A fresh release list, so `zem use` / `zem list` never reach the network.
+    fn seed_tags(sb: &Sandbox, tags: &[&str]) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let cache = serde_json::json!({
+            "schema": 1,
+            "url": "https://github.com/zephyrproject-rtos/zephyr",
+            "fetched_at": now,
+            "tags": tags,
+        });
+        let dir = sb.zem_home.path().join("cache");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("zephyr-tags.json"), cache.to_string()).unwrap();
+    }
+
+    fn seed(sb: &Sandbox) {
+        seed_tags(sb, &["v4.0.0", "v4.1.0", "v4.2.0", "v4.2.1", "v4.3.0-rc1"]);
+    }
+
+    fn mark_installed(sb: &Sandbox, version: &str) {
+        let dir = sb.zem_home.path().join("versions").join(version);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("state.json"), r#"{"complete": true}"#).unwrap();
+    }
+
+    fn version_file(dir: &Path) -> String {
+        fs::read_to_string(dir.join(".zephyr-version")).unwrap()
+    }
+
+    #[test]
+    fn use_writes_the_exact_version() {
+        let sb = Sandbox::new();
+        seed(&sb);
+        sb.zem().args(["use", "4.2"]).assert().success();
+        assert_eq!(version_file(sb.path()), "v4.2.1\n");
+        sb.zem().args(["use", "latest"]).assert().success();
+        assert_eq!(version_file(sb.path()), "v4.2.1\n");
+        sb.zem().args(["use", "4.3.0-rc1"]).assert().success();
+        assert_eq!(version_file(sb.path()), "v4.3.0-rc1\n");
+        sb.zem()
+            .args(["use", &SHA.to_ascii_uppercase()])
+            .assert()
+            .success();
+        assert_eq!(version_file(sb.path()), format!("{SHA}\n"));
+    }
+
+    #[test]
+    fn use_refuses_unknown_and_unsupported_versions() {
+        let sb = Sandbox::new();
+        seed(&sb);
+        for (spec, message) in [
+            ("main", "is not a Zephyr version"),
+            ("4.9", "no release matching `v4.9`"),
+            ("v4.9.0", "no release matching `v4.9.0`"),
+            ("v3.7.0", "v4.0 or later"),
+        ] {
+            sb.zem()
+                .args(["use", spec])
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(message));
+        }
+        assert!(!sb.path().join(".zephyr-version").exists());
+    }
+
+    #[test]
+    fn installed_versions_need_no_release_list() {
+        let sb = Sandbox::new();
+        mark_installed(&sb, "v4.1.0");
+        // No release list cached: an installed version is written without one.
+        sb.zem().args(["use", "v4.1.0"]).assert().success();
+        assert_eq!(version_file(sb.path()), "v4.1.0\n");
+    }
+
+    #[test]
+    fn use_from_a_subfolder_updates_the_projects_file() {
+        let sb = Sandbox::new();
+        seed(&sb);
+        sb.zem().args(["use", "v4.1.0"]).assert().success();
+        let sub = sb.path().join("src");
+        fs::create_dir_all(&sub).unwrap();
+        sb.zem()
+            .current_dir(&sub)
+            .args(["use", "v4.2.0"])
+            .assert()
+            .success();
+        assert_eq!(version_file(sb.path()), "v4.2.0\n");
+        assert!(!sub.join(".zephyr-version").exists());
+    }
+
+    #[test]
+    fn current_reports_the_source() {
+        let sb = Sandbox::new();
+        seed(&sb);
+        sb.zem()
+            .arg("current")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("no Zephyr version is set"))
+            .stderr(predicate::str::contains("zem use"));
+
+        sb.zem()
+            .args(["use", "--global", "v4.0.0"])
+            .assert()
+            .success();
+        assert_eq!(
+            fs::read_to_string(sb.zem_home.path().join("version")).unwrap(),
+            "v4.0.0\n"
+        );
+        sb.zem()
+            .arg("current")
+            .assert()
+            .success()
+            .stdout(predicate::str::starts_with("v4.0.0 ("))
+            .stdout(predicate::str::contains("version)"))
+            .stderr(predicate::str::contains("v4.0.0 is not installed"));
+
+        sb.zem().args(["use", "v4.2.0"]).assert().success();
+        mark_installed(&sb, "v4.2.0");
+        sb.zem()
+            .arg("current")
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("v4.2.0 ("))
+            .stdout(predicate::str::contains(".zephyr-version)"))
+            .stderr(predicate::str::is_empty());
+
+        sb.zem()
+            .env("ZEM_ZEPHYR_VERSION", "v4.1.0")
+            .arg("current")
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("v4.1.0 (ZEM_ZEPHYR_VERSION)"));
+        sb.zem()
+            .env("ZEM_ZEPHYR_VERSION", "main")
+            .arg("current")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("ZEM_ZEPHYR_VERSION: `main`"));
+    }
+
+    #[test]
+    fn current_rejects_a_hand_edited_branch() {
+        let sb = Sandbox::new();
+        fs::write(sb.path().join(".zephyr-version"), "main\n").unwrap();
+        sb.zem()
+            .arg("current")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("`main` is not a Zephyr version"));
+    }
+
+    #[test]
+    fn zem_05_projects_are_refused_with_directions() {
+        let sb = Sandbox::new();
+        seed(&sb);
+        fs::write(sb.path().join("zem.toml"), "").unwrap();
+        sb.zem()
+            .arg("current")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("zem 0.5 project"))
+            .stderr(predicate::str::contains("zem use <version>"));
+        sb.zem()
+            .args(["use", "v4.2.0"])
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("delete zem.toml"));
+        assert_eq!(version_file(sb.path()), "v4.2.0\n");
+    }
+
+    #[test]
+    fn list_marks_current_and_installed() {
+        let sb = Sandbox::new();
+        seed(&sb);
+        mark_installed(&sb, "v4.1.0");
+        mark_installed(&sb, SHA);
+        sb.zem().args(["use", "v4.1.0"]).assert().success();
+
+        let out = sb.zem().arg("list").assert().success();
+        let stdout = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+        assert_eq!(
+            stdout,
+            "  v4.2.1\n  v4.2.0\n* v4.1.0   installed\n  v4.0.0\n"
+        );
+
+        sb.zem()
+            .args(["list", "--all"])
+            .assert()
+            .success()
+            .stdout(predicate::str::starts_with("  v4.3.0-rc1\n  v4.2.1\n"));
+
+        let out = sb.zem().args(["list", "--installed"]).assert().success();
+        let stdout = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+        assert_eq!(stdout.lines().collect::<Vec<_>>().len(), 2, "{stdout}");
+        assert!(stdout.starts_with("* v4.1.0"), "{stdout}");
+        assert!(stdout.contains(SHA), "{stdout}");
+    }
 }

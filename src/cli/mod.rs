@@ -5,6 +5,7 @@ mod env;
 mod exec;
 mod init;
 mod sync;
+mod version;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -44,6 +45,12 @@ pub enum Command {
     Cache(cache::CacheArgs),
     /// Check host tools and the project configuration
     Doctor(doctor::DoctorArgs),
+    /// Pin the Zephyr version for this folder (writes .zephyr-version)
+    Use(version::UseArgs),
+    /// Show the Zephyr version used here and where it comes from
+    Current(version::CurrentArgs),
+    /// List Zephyr releases
+    List(version::ListArgs),
 }
 
 pub struct Context {
@@ -67,5 +74,8 @@ pub fn run() -> Result<ExitCode> {
         Command::Shell(args) => exec::shell(&ctx, args),
         Command::Cache(args) => cache::run(args),
         Command::Doctor(args) => doctor::run(&ctx, args),
+        Command::Use(args) => version::use_version(&ctx, args),
+        Command::Current(args) => version::current(&ctx, args),
+        Command::List(args) => version::list(&ctx, args),
     }
 }
