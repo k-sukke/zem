@@ -108,6 +108,26 @@ impl ZemHome {
         self.root.join("westconfig")
     }
 
+    /// The global default Zephyr version (`zem use --global`).
+    pub fn global_version_path(&self) -> PathBuf {
+        self.root.join("version")
+    }
+
+    /// One environment per Zephyr version (`zem install`).
+    pub fn versions_dir(&self) -> PathBuf {
+        self.root.join("versions")
+    }
+
+    /// `version` is a release tag or a full SHA, both valid directory names as they are.
+    pub fn version_dir(&self, version: &str) -> PathBuf {
+        self.versions_dir().join(version)
+    }
+
+    /// Zephyr's release tags, refreshed daily (`zem list`).
+    pub fn zephyr_tags_cache_path(&self) -> PathBuf {
+        self.cache_dir().join("zephyr-tags.json")
+    }
+
     pub fn registry_path(&self) -> PathBuf {
         self.root.join("projects.json")
     }

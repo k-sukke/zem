@@ -274,6 +274,74 @@ pub enum ZemError {
     )]
     BoardNotDeclared { board: String, declared: String },
 
+    #[error("{origin}: `{value}` is not a Zephyr version")]
+    #[diagnostic(
+        code(zem::version::invalid),
+        help(
+            "use a release tag such as v4.2.0 or a full 40-character commit SHA (no branches); `zem use <version>` writes an exact one"
+        )
+    )]
+    VersionInvalid { origin: String, value: String },
+
+    #[error("{}: {message}", path.display())]
+    #[diagnostic(
+        code(zem::version::file_invalid),
+        help(
+            "it holds one line: a release tag such as v4.2.0 or a full commit SHA; `zem use <version>` rewrites it"
+        )
+    )]
+    VersionFileInvalid { path: PathBuf, message: String },
+
+    #[error(
+        "Zephyr {version} is not supported; zem requires Zephyr v{}.0 or later",
+        crate::version::MIN_ZEPHYR_MAJOR
+    )]
+    #[diagnostic(code(zem::version::too_old))]
+    VersionTooOld { version: String },
+
+    #[error("`{spec}` is not a Zephyr version")]
+    #[diagnostic(
+        code(zem::version::spec_invalid),
+        help(
+            "give a release (v4.2.0, 4.2.0), a series (4.2 picks the newest v4.2.x), `latest`, or a full commit SHA"
+        )
+    )]
+    VersionSpecInvalid { spec: String },
+
+    #[error("Zephyr has no release matching `{spec}`")]
+    #[diagnostic(
+        code(zem::version::unknown),
+        help("`zem list --all` shows the releases")
+    )]
+    VersionUnknown { spec: String },
+
+    #[error("no Zephyr version is set for {}", start.display())]
+    #[diagnostic(
+        code(zem::version::not_set),
+        help(
+            "run `zem use <version>` here, or `zem use --global <version>`; `zem list` shows the versions"
+        )
+    )]
+    VersionNotSet { start: PathBuf },
+
+    #[error("{} belongs to a zem 0.5 project, which this zem no longer reads", file.display())]
+    #[diagnostic(
+        code(zem::version::legacy_project),
+        help("run `zem use <version>` in {} to write .zephyr-version, then delete zem.toml and zem.lock", root.display())
+    )]
+    LegacyProject { root: PathBuf, file: PathBuf },
+
+    #[error("could not list Zephyr's releases from {url}")]
+    #[diagnostic(
+        code(zem::version::release_list),
+        help("check the network connection and that git can reach {url}")
+    )]
+    ReleaseListUnavailable {
+        url: String,
+        #[source]
+        source: Box<ZemError>,
+    },
+
     #[error("interactive prompt failed")]
     #[diagnostic(code(zem::prompt))]
     Prompt(#[source] dialoguer::Error),

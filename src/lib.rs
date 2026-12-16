@@ -17,5 +17,6 @@ pub mod store;
 pub mod sync;
 pub mod tools;
 pub mod vendor;
+pub mod version;
 
 pub use error::{Result, ZemError};
