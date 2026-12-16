@@ -177,8 +177,9 @@ Before `zem west build`, zem checks what the board needs in this version: its HA
 blobs of the HAL. The board comes from `-b`, else from the build directory's CMake cache (or `BOARD`), as west
 takes it.
 
-- In a terminal, zem lists what is missing and asks once (`[Y/n]`), then fetches it. A HAL fetched just now may
-  have blobs: zem asks about each module's license (`[y/N]`) after fetching the HAL.
+- In a terminal, zem lists what is missing and asks once (`Fetch them now? (y/n)`, yes by default), then fetches
+  it. A HAL fetched just now may have blobs: zem asks about each module's license (no by default) after fetching
+  the HAL.
 - Without a terminal (CI), nothing is fetched: the build stops and names the `zem board add` command to run.
 - When only blobs are missing, zem warns and builds; `zem board add <board>` asks about them.
 
