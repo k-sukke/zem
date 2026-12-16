@@ -1,6 +1,6 @@
 //! Before `zem west build`: fetch what the board needs, with consent (design §7.2).
 //!
-//! On a terminal, a missing HAL or toolchain is shown and confirmed once (`[Y/n]`), with blobs
+//! On a terminal, a missing HAL or toolchain is shown and confirmed once (yes by default), with blobs
 //! of HALs already here. Blobs of a HAL fetched just now are only known after fetching it, so
 //! those are asked about per module afterwards (default no). Without a terminal nothing is
 //! fetched: the build stops with the `zem board add` command to run. Missing blobs alone only
