@@ -1,6 +1,7 @@
 //! The Zephyr version a folder uses: `.zephyr-version`, `ZEM_ZEPHYR_VERSION` and the global
 //! default in `ZEM_HOME/version` (see docs/version-mode-design.md §3, §4).
 
+pub mod boards;
 pub mod env;
 pub mod tags;
 
@@ -289,6 +290,17 @@ pub struct Resolved {
     pub source: Source,
     /// The directory of `.zephyr-version` if there is one, else the start directory.
     pub root: PathBuf,
+}
+
+impl Resolved {
+    /// The root when it is a project (has `.zephyr-version`), so its `boards/` count. A folder
+    /// on the global default may be anything, a clone of Zephyr included.
+    pub fn project_root(&self) -> Option<&Path> {
+        self.root
+            .join(VERSION_FILE)
+            .is_file()
+            .then_some(self.root.as_path())
+    }
 }
 
 /// `ZEM_ZEPHYR_VERSION` when set and not empty.

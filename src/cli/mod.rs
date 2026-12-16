@@ -1,3 +1,4 @@
+mod board;
 mod build_board;
 mod cache;
 mod doctor;
@@ -55,6 +56,8 @@ pub enum Command {
     Install(version::InstallArgs),
     /// Remove an installed Zephyr version
     Uninstall(version::UninstallArgs),
+    /// Add boards to the Zephyr version used here, or list its boards
+    Board(board::BoardArgs),
 }
 
 pub struct Context {
@@ -83,5 +86,6 @@ pub fn run() -> Result<ExitCode> {
         Command::List(args) => version::list(&ctx, args),
         Command::Install(args) => version::install_version(&ctx, args),
         Command::Uninstall(args) => version::uninstall_version(&ctx, args),
+        Command::Board(args) => board::run(&ctx, args),
     }
 }

@@ -298,7 +298,7 @@ fn pin_hint(err: ZemError) -> ZemError {
 }
 
 /// What uv prints when the requirements and constraints cannot be resolved together.
-const UNSATISFIABLE: &str = "No solution found when resolving dependencies";
+pub const UNSATISFIABLE: &str = "No solution found when resolving dependencies";
 
 pub fn requirements_digest(requirements: &str, packages: &[String]) -> String {
     let mut input = String::from("zem-requirements-v2\0");
